@@ -65,3 +65,17 @@ with the tab in front. Ignore the first interval after switching tabs.
 
 Run `python3 web/test-panel.py` with Playwright and Chromium installed to
 exercise the UI with simulated runtime data.
+
+The expanded meter also splits elapsed time per simulated frame into **Draw**
+(final display conversion and presentation), **Wait** (frame pacing yields,
+including browser scheduling delays), and **Work** (everything else, including
+guest execution and software rasterization). These are wall times, not GPU
+timings. **Interpreted** counts dirty-RAM interpreter instructions per guest
+frame. Compare readings before and after a slowdown. At 59.94 Hz the total
+budget is about 16.7 ms.
+
+After two slow samples with measurable presentation cost, the browser can
+omit one in three ordinary software presentations. Simulation, input and audio
+continue on every tick. The meter shows how many presentations were omitted
+in the last interval. The runtime backs off when speed does not improve or
+full cadence fits again. Append `?frameskip=0` to disable this for comparison.

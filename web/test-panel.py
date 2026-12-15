@@ -33,6 +33,13 @@ def check_panel(page):
     assert meter.inner_text() == "30.0 FPS · 100% speed"
     meter.click()
     assert "Underrun 2.5 ms" in meter.inner_text()
+    slow = "Module.reportFrame(36, 0.60, 5, 400, 0, 45, 22, 5, 0.8, 0, 12345)"
+    assert page.evaluate(slow) == 0
+    assert page.evaluate(slow) == 1
+    assert "Interpreted 12345 insns/frame" in meter.inner_text()
+    assert "Work 22.0 · Draw 5.0 · Wait 0.8 ms" in meter.inner_text()
+    assert page.evaluate("Module.reportFrame(26, 0.66, 5, 300, 0, 44, 22, 3, 0.3, 13)") == 1
+    assert page.evaluate("Module.reportFrame(24, 0.60, 5, 400, 0, 45, 24, 3, 0.8, 12)") == 0
     page.click("#full")
     page.wait_for_function("!!document.fullscreenElement")
     assert meter.is_visible()
@@ -72,6 +79,8 @@ def check_panel(page):
     page.evaluate("() => { Module.canvas.onkeydown = e => window.translated = e.code; }")
     page.keyboard.press("j")
     assert page.evaluate("window.translated") == "KeyX"
+    page.goto("http://localhost/?frameskip=0")
+    assert all(page.evaluate(slow) == 0 for _ in range(3))
 
 
 if __name__ == "__main__":

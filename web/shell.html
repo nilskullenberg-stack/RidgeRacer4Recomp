@@ -82,15 +82,48 @@ var Module = {canvas: document.getElementById('canvas')};
     updateMeter();
     Module.canvas.focus();
   };
-  Module['reportFrame'] = (fps, speed, fill, missing, dropped, gap) => {
+  // Try fewer software presents only after two slow samples. Back off if
+  // this does not recover speed, or if the full presentation budget fits.
+  const adaptive = new URLSearchParams(location.search).get('frameskip') !== '0';
+  let reducing = false, slow = 0, baseline = 0, cooldown = 0;
+  function adjustPresentation(speed, work, draw, wait, skipped) {
+    if (!adaptive || document.hidden || !Number.isFinite(draw)) {
+      slow = 0;
+      return reducing = false;
+    }
+    if (reducing) {
+      if (!skipped || speed < baseline + 0.02 || (speed > 0.985 && wait > draw / 2 + 1)) {
+        reducing = false;
+        cooldown = 5;
+      }
+    } else if (cooldown > 0) {
+      cooldown--;
+    } else {
+      slow = speed < 0.95 && draw >= 1 && work + draw >= 16 ? slow + 1 : 0;
+      if (slow >= 2) {
+        baseline = speed;
+        reducing = true;
+        slow = 0;
+      }
+    }
+    return reducing;
+  }
+  Module['reportFrame'] = (fps, speed, fill, missing, dropped, gap, work, draw, wait, skipped, interpreted = 0) => {
     summary = fps.toFixed(1) + ' FPS · ' + Math.round(speed * 100) + '% speed';
     details = fill < 0 ? '\nAudio stats unavailable' :
       '\nAudio queue ' + Math.round(fill) + ' ms' +
       '\nUnderrun ' + missing.toFixed(1) + ' ms' +
       '\nDropped ' + dropped.toFixed(1) + ' ms' +
       '\nMax callback gap ' + Math.round(gap) + ' ms';
+    if (Number.isFinite(draw)) {
+      details += '\nWork ' + work.toFixed(1) + ' · Draw ' + draw.toFixed(1) +
+                 ' · Wait ' + wait.toFixed(1) + ' ms' +
+                 '\nSkipped presents ' + skipped +
+                 '\nInterpreted ' + Math.round(interpreted) + ' insns/frame';
+    }
     meter.hidden = false;
     updateMeter();
+    return Number(adjustPresentation(speed, work, draw, wait, skipped));
   };
   const canvas = Module.canvas;
   const stage = document.getElementById('stage');

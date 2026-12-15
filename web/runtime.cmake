@@ -4,7 +4,7 @@ find_program(PSX_PATCH patch REQUIRED)
 set(web_runtime "${CMAKE_CURRENT_BINARY_DIR}/web-runtime")
 set(web_patch "${CMAKE_CURRENT_LIST_DIR}/runtime.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${web_patch}")
-set(web_sources main.cpp frame_pacing.c host_time.c crash_trace.c
+set(web_sources main.cpp gpu.c frame_pacing.c host_time.c crash_trace.c
     debug_server.c overlay_capture.c gpu_gl_renderer.c)
 configure_file("${PSXRECOMP_ROOT}/runtime/runtime.cmake"
                "${web_runtime}/runtime.cmake" COPYONLY)
