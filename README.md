@@ -9,6 +9,10 @@ The original disc, game executable and compiled game are excluded.
 **[First launch and troubleshooting](web/README.md)** ·
 **[Report a problem](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/issues)**
 
+**Already have a personal browser build?** [Open the MacBook launcher](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
+and follow the [browser-only instructions](web/README.md#macbooks--no-terminal-or-installation).
+You need the matching JS, WASM and data files plus your own disc.
+
 ## First launch
 
 Use a Linux machine with an activated Emscripten SDK and the

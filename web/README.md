@@ -4,6 +4,31 @@ Web 1.0 supports the US single-track disc (SLUS-00797). Use desktop Chrome
 or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
 Use a fresh checkout so existing generated code and saves stay intact.
 
+## MacBooks · no Terminal or installation
+
+[Open the browser launcher](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
+in an up-to-date desktop browser. Use Chrome if it is already available.
+The launcher needs an existing, trusted personal Web 1.0 build. The public
+source ZIP and a BIN/CUE alone cannot start it.
+
+1. If you already built in Codespaces, use its Explorer to download
+   `index.js`, `index.wasm` and `index.data` from the same `build-web/`
+   or `build/web/` folder. Keep the exact names in a folder in Finder.
+   You can stop the Codespace after downloading.
+2. On the launcher page, choose those three files together with Command-click.
+   The JS runs as code. Only choose files you built or trust.
+3. Choose **Graphics → Performance** before selecting the disc. Use one
+   game tab, especially on 8 GB Macs. Leave filtering, blending and forced
+   presentation off. On 16 GB machines try High detail if speed stays near
+   100%. Higher resolution quadruples the rendered pixel count.
+4. Choose your own matching US BIN and CUE together. Use the on-screen
+   Fullscreen and Controls buttons if macOS reserves the function keys.
+
+The launcher reads selected files in your browser. Reopen the same link
+in the same browser profile for saves. Saves from a Codespace URL stay
+on that origin. Do not clear its data. A managed browser can restrict
+file selection, WebAssembly or storage. Follow your device policy.
+
 ## First build
 
 Install Git, Bash, a C++20 compiler, Make, CMake 3.20+, GNU patch and

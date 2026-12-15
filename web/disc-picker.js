@@ -296,6 +296,11 @@ function pickDisc(retry) {
       };
     } catch { finishState('Storage unavailable. Reload to retry.'); }
   }
+  // IndexedDB owns the durable copy. Keep a MEMFS snapshot only while
+  // the runtime needs it, even if all twelve slots are used in one session.
+  function releaseSnapshot(i) {
+    try { FS.unlink(paths[i]); } catch { /* Already released by the runtime. */ }
+  }
   Module['states'] = {
     register(i, path) { paths[i] = path; },
     ready(hle) {
@@ -328,7 +333,10 @@ function pickDisc(retry) {
     complete(load, i, ok) {
       if (!busy || busy.i !== i || busy.load !== !!load) return;
       if (!ok) return finishState(load ? 'Load failed. Check game and build compatibility.' : 'Save failed.');
-      if (load) return finishState('Loaded slot ' + (i + 1) + '.');
+      if (load) {
+        releaseSnapshot(i);
+        return finishState('Loaded slot ' + (i + 1) + '.');
+      }
       const failed = () => finishState('Could not store the save. Check available browser storage.');
       try {
         const bytes = FS.readFile(paths[i]);
@@ -336,6 +344,7 @@ function pickDisc(retry) {
         const tx = database.transaction(['data', 'dates'], 'readwrite');
         tx.onabort = failed;
         tx.oncomplete = () => {
+          releaseSnapshot(i);
           dates[i] = now;
           finishState('Saved slot ' + (i + 1) + ' on this device.');
         };
