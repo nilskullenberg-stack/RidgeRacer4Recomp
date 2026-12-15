@@ -1,0 +1,26 @@
+# Patch disposable build-tree copies only. Reconfigure when upstream or the
+# patch changes, and fail if the pinned runtime no longer matches.
+find_program(PSX_PATCH patch REQUIRED)
+set(web_runtime "${CMAKE_CURRENT_BINARY_DIR}/web-runtime")
+set(web_patch "${CMAKE_CURRENT_LIST_DIR}/runtime.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${web_patch}")
+set(web_sources main.cpp frame_pacing.c host_time.c crash_trace.c
+    debug_server.c overlay_capture.c gpu_gl_renderer.c)
+configure_file("${PSXRECOMP_ROOT}/runtime/runtime.cmake"
+               "${web_runtime}/runtime.cmake" COPYONLY)
+foreach(source IN LISTS web_sources)
+  configure_file("${PSXRECOMP_ROOT}/runtime/src/${source}"
+                 "${web_runtime}/src/${source}" COPYONLY)
+endforeach()
+execute_process(COMMAND "${PSX_PATCH}" -p1 --batch --forward --fuzz=0
+                INPUT_FILE "${web_patch}" WORKING_DIRECTORY "${web_runtime}"
+                COMMAND_ERROR_IS_FATAL ANY)
+include("${web_runtime}/runtime.cmake")
+foreach(source IN LISTS web_sources)
+  list(REMOVE_ITEM PSXRECOMP_RUNTIME_SOURCES "${PSXRECOMP_ROOT}/runtime/src/${source}")
+  list(APPEND PSXRECOMP_RUNTIME_SOURCES "${web_runtime}/src/${source}")
+endforeach()
+
+# wasm32 has no POSIX ucontext. Keep the existing scheduler and fiber ABI.
+list(REMOVE_ITEM PSXRECOMP_RUNTIME_SOURCES "${PSXRECOMP_ROOT}/runtime/src/psx_fiber.c")
+list(APPEND PSXRECOMP_RUNTIME_SOURCES "${CMAKE_CURRENT_LIST_DIR}/psx_fiber.c")

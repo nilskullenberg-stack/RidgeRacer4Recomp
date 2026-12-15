@@ -1,0 +1,229 @@
+--- a/runtime.cmake
++++ b/runtime.cmake
+@@ -162,5 +162,7 @@
+ endfunction()
+
+-if(_psx_sdl_backend STREQUAL "SDL3")
++if(EMSCRIPTEN)
++    message(STATUS "psxrecomp: using Emscripten SDL2")
++elseif(_psx_sdl_backend STREQUAL "SDL3")
+     set(PSX_SDL3 ON)
+     option(PSX_SDL3_FETCH
+@@ -1561,5 +1563,5 @@
+             target_link_libraries(${target} PRIVATE winpthread)
+         endif()
+-    else()
++    elseif(NOT EMSCRIPTEN)
+         if(CMAKE_DL_LIBS)
+             target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -103,4 +103,8 @@
+ #endif
+ #include "psx_sdl.h"
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#define SDL_Delay(ms) emscripten_sleep(ms)
++#endif
+ #if defined(PSX_SDL3)
+ /*
+@@ -1750,7 +1754,13 @@
+  * teardown resets them and macOS otherwise supplies a legacy 2.1 context. */
+ static void configure_core_gl_context_attributes() {
++#ifdef __EMSCRIPTEN__
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
++#else
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
++#endif
+     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+@@ -2601,4 +2611,11 @@
+ }
+
++#ifdef __EMSCRIPTEN__
++EM_JS_DEPS(web_disc, "$stringToNewUTF8");
++EM_ASYNC_JS(char*, web_pick_disc, (int retry), {
++    return stringToNewUTF8(await pickDisc(retry));
++});
++#endif
++
+ static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::path& config_disc,
+                                                       const char* disc_override,
+@@ -2634,4 +2651,14 @@
+     }
+
++#ifdef __EMSCRIPTEN__
++    // Keep the CUE even when a same-stem BIN exists (multi-track images).
++    for (int retry = 0; ; retry = 1) {
++        char *path = web_pick_disc(retry);
++        if (!path) return {};
++        std::filesystem::path picked(path);
++        std::free(path);
++        if (validate_disc_for_launch(picked, game_id)) return picked;
++    }
++#else
+     launcher_info((s_picker_game_name + " — game disc image needed").c_str(),
+         "Step 2 of 2 — game disc image\n\n"
+@@ -2659,4 +2686,5 @@
+         }
+     }
++#endif
+ }
+
+@@ -7529,5 +7557,17 @@
+ }
+
++#ifdef __EMSCRIPTEN__
++extern "C" int web_frame_paced;
++static void web_present_frame(void);
+ static void sdl_vblank_present(void) {
++    web_frame_paced = 0;
++    web_present_frame();
++    // Turbo, skipped presents and early returns can all bypass the pacer.
++    if (!web_frame_paced) emscripten_sleep(0);
++}
++static void web_present_frame(void) {
++#else
++static void sdl_vblank_present(void) {
++#endif
+     NetplayVblankEpilogue ep = sdl_vblank_present_body();
+     /* Selfcheck span-end rewind: after present-body C++ RAII, before any
+@@ -12183,4 +12224,5 @@
+
++#ifndef __EMSCRIPTEN__
+     if (deferred_overlay_cache) {
+         overlay_init_thread = std::thread([&]() {
+             try {
+@@ -12191,4 +12233,5 @@
+         });
+     }
++#endif
+
+ #if defined(RECOMP_LAUNCHER)
+--- a/src/frame_pacing.c
++++ b/src/frame_pacing.c
+@@ -44,4 +44,20 @@
+ #define FRAME_PACER_CATCHUP_MAX_PERIODS 12u
+
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++int web_frame_paced;
++void frame_pacer_wait(FramePacer *p, double period_ms) {
++    const uint64_t freq = SDL_GetPerformanceFrequency();
++    const uint64_t period = (uint64_t)(freq * period_ms / 1000.0);
++    const uint64_t now = SDL_GetPerformanceCounter();
++    if (!p->next_deadline ||
++        now >= p->next_deadline + period * FRAME_PACER_CATCHUP_MAX_PERIODS)
++        p->next_deadline = now;
++    const uint64_t left = p->next_deadline > now ? p->next_deadline - now : 0;
++    p->next_deadline += period;
++    web_frame_paced = 1;
++    emscripten_sleep(freq ? (unsigned)(left * 1000 / freq) : 0);
++}
++#else
+ void frame_pacer_wait(FramePacer *p, double period_ms) {
+     uint64_t freq = SDL_GetPerformanceFrequency();
+@@ -75,3 +91,4 @@
+     p->next_deadline += period;
+ }
++#endif
+ #endif /* FRAME_PACING_PURE_ONLY */
+--- a/src/host_time.c
++++ b/src/host_time.c
+@@ -10,4 +10,7 @@
+
+ #include "host_time.h"
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#endif
+
+ #if defined(_WIN32)
+@@ -99,4 +102,7 @@
+ void psx_host_sleep_micros(unsigned usec)
+ {
++#ifdef __EMSCRIPTEN__
++    emscripten_sleep(usec / 1000u);
++#else
+     struct timespec req;
+     struct timespec rem;
+@@ -111,4 +117,5 @@
+         req = rem;
+     }
++#endif
+ }
+
+@@ -117,4 +124,7 @@
+ void psx_host_sleep_ms(unsigned ms)
+ {
++#ifdef __EMSCRIPTEN__
++    emscripten_sleep(ms);
++#else
+     if (ms == 0u)
+         return;
+@@ -122,3 +132,4 @@
+         ms = 1000000u;
+     psx_host_sleep_micros(ms * 1000u);
++#endif
+ }
+--- a/src/crash_trace.c
++++ b/src/crash_trace.c
+@@ -32,4 +32,7 @@
+
+ #include <stdint.h>
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#endif
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -848,4 +851,6 @@
+ #ifdef _WIN32
+           Sleep(1);
++#elif defined(__EMSCRIPTEN__)
++          emscripten_sleep(1);
+ #else
+           struct timespec req = {0, 1000000};
+--- a/src/debug_server.c
++++ b/src/debug_server.c
+@@ -85,4 +85,8 @@
+
+ #include "psx_sdl.h"
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#define SDL_Delay(ms) emscripten_sleep(ms)
++#endif
+
+ /* ---- Externs from runtime ---- */
+@@ -13250,4 +13254,6 @@
+ #ifdef _WIN32
+         Sleep(1);
++#elif defined(__EMSCRIPTEN__)
++        emscripten_sleep(1);
+ #else
+         struct timespec ts = {0, 1000000};
+--- a/src/overlay_capture.c
++++ b/src/overlay_capture.c
+@@ -10,4 +10,8 @@
+ #include <time.h>
+ #include "psx_sdl.h"
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#define SDL_Delay(ms) emscripten_sleep(ms)
++#endif
+ #ifdef _WIN32
+ #include <windows.h>
+--- a/src/gpu_gl_renderer.c
++++ b/src/gpu_gl_renderer.c
+@@ -3977,5 +3977,9 @@
+         uint64_t remain = deadline - now;
+         uint32_t ms = (uint32_t)((remain * 1000u) / frequency);
++#ifdef __EMSCRIPTEN__
++        psx_host_sleep_ms(ms);
++#else
+         if (ms > 1) psx_host_sleep_ms(ms - 1);
++#endif
+     }
+ }
