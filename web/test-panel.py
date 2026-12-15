@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 def start_runtime(page):
     page.evaluate("""() => {
         window.FS = {
+            unlink: path => window.released = path,
             readFile: () => new Uint8Array([1, 2, 3]),
             writeFile: (path, data) => window.loaded = [path, ...data]
         };
@@ -143,6 +144,7 @@ def check_panel(page):
     page.evaluate("Module.states.complete(0, 0, 1)")
     page.wait_for_function("document.querySelector('#result').textContent.startsWith('Saved')")
 
+    assert page.evaluate("window.released") == "/openbios/slot0"
     page.on("dialog", lambda dialog: dialog.accept())
     save.click()
     assert page.evaluate("Module.states.take()") == 1
@@ -155,6 +157,7 @@ def check_panel(page):
     assert page.evaluate("window.loaded") == ["/openbios/slot0", 1, 2, 3]
     assert page.evaluate("Module.states.take()") == -1
     page.evaluate("Module.states.complete(1, 0, 1)")
+    assert page.evaluate("window.released") == "/openbios/slot0"
     assert "Loaded" in page.locator("#result").inner_text()
 
     page.click("#keyTab")

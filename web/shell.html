@@ -255,17 +255,93 @@ var Module = {
   const canvas = Module.canvas;
   const stage = document.getElementById('stage');
   // SDL owns the backing store. Snap the displayed 4:3 rectangle to device pixels.
+  let lastWidth, lastHeight;
   function fit() {
     const ratio = window.devicePixelRatio || 1;
     const unit = Math.floor(ratio * Math.min(stage.clientWidth / 4, stage.clientHeight / 3));
-    canvas.style.setProperty('--w', 4 * unit / ratio + 'px');
-    canvas.style.setProperty('--h', 3 * unit / ratio + 'px');
+    const width = 4 * unit / ratio, height = 3 * unit / ratio;
+    if (width === lastWidth && height === lastHeight) return;
+    lastWidth = width;
+    lastHeight = height;
+    canvas.style.setProperty('--w', width + 'px');
+    canvas.style.setProperty('--h', height + 'px');
   }
   new ResizeObserver(fit).observe(stage);
   window.addEventListener('resize', fit);
   fit();
 })();
 </script>
-{{{ SCRIPT }}}
+<div id="runtime" hidden>{{{ SCRIPT }}}</div>
+<script>
+// A downloaded copy of this template can also launch an existing personal
+// build. A compiled page already has an injected runtime and skips this path.
+if (!document.querySelector('#runtime script')) {
+  // Restrict the standalone launcher's resource requests to local blobs.
+  const policy = document.createElement('meta');
+  policy.httpEquiv = 'Content-Security-Policy';
+  policy.content = "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; connect-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; base-uri 'none'; form-action 'none'";
+  document.head.append(policy);
+  const area = document.getElementById('pickArea');
+  const buttons = document.querySelectorAll('header button');
+  const required = ['index.js', 'index.wasm', 'index.data'];
+  buttons.forEach(button => button.disabled = true);
+  area.innerHTML = `
+    <div class="eyebrow">Local player · 1 of 2</div>
+    <h1>Open your build</h1>
+    <p>Select <b>index.js</b>, <b>index.wasm</b> and <b>index.data</b> together from the same Web 1.0 build.</p>
+    <label class="choose">Choose build files<input type="file" multiple></label>
+    <small>Only open a build you trust. It runs code in this tab. You’ll choose the disc next.</small>
+    <div role="status"></div>`;
+  const input = area.querySelector('input');
+  const status = area.querySelector('[role=status]');
+  input.onchange = async () => {
+    const files = Array.from(input.files);
+    input.value = '';
+    if (!files.length) return;
+    const byName = new Map(files.map(f => [f.name, f]));
+    if (files.length !== 3 || required.some(name => !byName.get(name)?.size)) {
+      status.textContent = 'Choose exactly the three build files. Hold Command to select them together.';
+      return;
+    }
+    input.disabled = true;
+    status.textContent = 'Checking build…';
+    try {
+      const header = new Uint8Array(await byName.get('index.wasm').slice(0, 8).arrayBuffer());
+      if (header.join() !== '0,97,115,109,1,0,0,0') throw new Error();
+    } catch {
+      input.disabled = false;
+      status.textContent = 'Cannot read the WebAssembly header. Download the build again.';
+      return;
+    }
+    // File slices preserve disk backing. Avoid an extra Wasm copy in JS memory
+    // and provide the correct MIME type for streaming compilation from Finder.
+    const urls = new Map();
+    function localURL(name, type) {
+      const file = byName.get(name);
+      const url = URL.createObjectURL(file.slice(0, file.size, type));
+      urls.set(name, url);
+      return url;
+    }
+    localURL('index.wasm', 'application/wasm');
+    localURL('index.data', 'application/octet-stream');
+    Module['locateFile'] = path => {
+      const name = path.split('/').pop();
+      if (!urls.has(name)) throw new Error('Unexpected runtime file ' + name);
+      return urls.get(name);
+    };
+    status.textContent = 'Starting the local player…';
+    const script = document.createElement('script');
+    script.src = localURL('index.js', 'text/javascript');
+    script.onerror = () => {
+      status.textContent = 'Could not open this build. Reload and choose a matching set of trusted files.';
+    };
+    script.onload = () => {
+      buttons.forEach(button => button.disabled = false);
+      URL.revokeObjectURL(script.src);
+    };
+    document.body.append(script);
+  };
+}
+</script>
 </body>
 </html>
