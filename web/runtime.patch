@@ -27,7 +27,13 @@
 +#endif
  #if defined(PSX_SDL3)
  /*
-@@ -1750,7 +1754,13 @@
+@@ -987,2 +991,5 @@
+ extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) {
++    EM_ASM({
++        Module['states'].complete($0, $1, $2);
++    }, is_load, slot, ok);
+     char buf[64];
+@@ -1750,7 +1757,13 @@
   * teardown resets them and macOS otherwise supplies a legacy 2.1 context. */
  static void configure_core_gl_context_attributes() {
 +#ifdef __EMSCRIPTEN__
@@ -41,7 +47,7 @@
 +#endif
      SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
      SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-@@ -2601,4 +2611,11 @@
+@@ -2601,4 +2614,11 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -53,7 +59,7 @@
 +
  static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::path& config_disc,
                                                        const char* disc_override,
-@@ -2634,4 +2651,14 @@
+@@ -2634,4 +2654,14 @@
      }
 
 +#ifdef __EMSCRIPTEN__
@@ -68,19 +74,26 @@
 +#else
      launcher_info((s_picker_game_name + " — game disc image needed").c_str(),
          "Step 2 of 2 — game disc image\n\n"
-@@ -2659,4 +2686,5 @@
+@@ -2659,4 +2689,5 @@
          }
      }
 +#endif
  }
 
-@@ -7529,5 +7557,17 @@
+@@ -7529,5 +7560,24 @@
  }
 
 +#ifdef __EMSCRIPTEN__
 +extern "C" int web_frame_paced;
 +static void web_present_frame(void);
  static void sdl_vblank_present(void) {
++    // Queue at a frame boundary, never re-enter Wasm during an Asyncify wait.
++    const int request = EM_ASM_INT({ return Module['states'].take(); });
++    if (request) {
++        const int slot = (request > 0 ? request : -request) - 1;
++        if (!savestate_submit_slot(slot, request > 0))
++            psx_frontend_on_savestate_notify(request < 0, slot, 0);
++    }
 +    web_frame_paced = 0;
 +    web_present_frame();
 +    // Turbo, skipped presents and early returns can all bypass the pacer.
@@ -92,18 +105,36 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -12183,4 +12224,5 @@
+@@ -12183,4 +12233,5 @@
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
              try {
-@@ -12191,4 +12233,5 @@
+@@ -12191,4 +12242,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
+@@ -13605,5 +13657,5 @@
+         want.format = AUDIO_S16SYS;
+         want.channels = 2;
+-        want.samples = 1024;
++        want.samples = 2048;
+         const bool legacy = audio_legacy_mode();
+         want.allow_frequency_change = legacy ? 0 : 1;
+@@ -14078,3 +14130,10 @@
+                             bios_token, openbios_ws);
++        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
++            char path[600];
++            if (savestate_slot_path(slot, path, sizeof(path))) {
++                EM_ASM({ Module['states'].register($0, UTF8ToString($1)); }, slot, path);
++            }
++        }
++        EM_ASM({ Module['states'].ready($0); }, psx_hle_scheduler_enabled());
+         psx_rewind_set_enabled(g_rewind_enabled);
+         psx_rewind_set_depth((uint32_t)g_rewind_depth);
 --- a/src/frame_pacing.c
 +++ b/src/frame_pacing.c
 @@ -44,4 +44,20 @@

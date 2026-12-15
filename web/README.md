@@ -29,3 +29,16 @@ Asyncify, including a zero-delay yield for frames that bypass pacing.
 
 The default configuration uses the software renderer. Requesting a WebGL2
 context does not convert desktop GLSL shaders to GLSL ES.
+
+## Browser menu
+
+Click **Save states** or press **F2** (also in fullscreen). The game keeps
+running. Save to one of 12 slots and wait for the saved confirmation before
+reloading. Load replaces current progress and requires the HLE scheduler.
+Open **Controls** to change physical keys. F2, F11 and Escape are reserved.
+
+Browser slots use IndexedDB on the current origin. Reopen the same site
+(including the port), select the same disc and use a compatible build.
+Clearing site data removes saves and bindings. These slots are separate from
+memory cards. Only saves made through the browser panel are persisted there.
+The web build targets browsers with WebAssembly SIMD and bulk memory support.

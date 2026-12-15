@@ -36,15 +36,20 @@ target_compile_definitions(psx-runtime PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 if(EMSCRIPTEN)
   set_target_properties(psx-runtime PROPERTIES OUTPUT_NAME index SUFFIX ".html")
   target_include_directories(psx-runtime PRIVATE "${PSXRECOMP_ROOT}/runtime/src")
-  set(web_async -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536)
-  target_compile_options(psx-runtime PRIVATE ${web_async} -sUSE_SDL=2 $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
+  target_compile_options(psx-runtime PRIVATE -mbulk-memory -msimd128 -sUSE_SDL=2 $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
   target_link_options(psx-runtime PRIVATE
-    ${web_async} --pre-js "${CMAKE_CURRENT_SOURCE_DIR}/web/disc-picker.js"
+    # Keep runtime waits, disc selection and fiber swaps instrumented.
+    -mbulk-memory -msimd128
+    -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536
+    "-sASYNCIFY_REMOVE=bc_80*,func_80*"
+    --shell-file "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
+    --pre-js "${CMAKE_CURRENT_SOURCE_DIR}/web/disc-picker.js"
     -sSTACK_SIZE=8388608 -sMINIFY_HTML=0
     -fexceptions -sUSE_SDL=2 -sUSE_WEBGL2=1 -sFULL_ES3=1 -sALLOW_MEMORY_GROWTH=1
     "SHELL:--preload-file \"${PSXRECOMP_BUNDLED_BIOS_SOURCE}@/${PSXRECOMP_BUNDLED_BIOS_PATH}\""
     "SHELL:--preload-file \"${CMAKE_CURRENT_SOURCE_DIR}/game.toml@/game.toml\"")
   set_property(TARGET psx-runtime APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/disc-picker.js"
     "${PSXRECOMP_BUNDLED_BIOS_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/game.toml")
 endif()

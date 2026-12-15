@@ -2,7 +2,7 @@
 function pickDisc(retry) {
   return new Promise(resolve => {
     const overlay = document.createElement('div');
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#101726f5;color:white;display:grid;place-content:center;padding:24px;font:16px system-ui';
+    overlay.className = 'picker';
     const label = document.createElement('label');
     label.textContent = 'Select one CUE file and all its BIN tracks together.';
     const input = document.createElement('input');
@@ -15,7 +15,7 @@ function pickDisc(retry) {
     status.textContent = retry ? 'Unable to open that disc. Please try again.' : '';
     label.append(input);
     overlay.append(label, status);
-    document.body.append(overlay);
+    document.getElementById('stage').append(overlay);
     input.focus();
 
     input.onchange = async () => {
@@ -48,6 +48,7 @@ function pickDisc(retry) {
           FS.writeFile('/disc/' + file.name, bytes, {canOwn: true});
         }
         overlay.remove();
+        Module.canvas.focus();
         resolve('/disc/' + cues[0].name);
       } catch (error) {
         status.textContent = error.message || 'Unable to read the files. Please try again.';
@@ -56,3 +57,275 @@ function pickDisc(retry) {
     };
   });
 }
+
+(() => {
+  const byId = id => document.getElementById(id);
+  const canvas = byId('canvas');
+  const panel = byId('panel');
+  const notice = byId('notice');
+  const hint = notice.textContent;
+  const storage = 'r4.bindings.v1';
+  // Label, SDL keyboard target (psx_keybinds.c), legacy keyCode, physical keys.
+  const actions = [
+    ['Up', 'ArrowUp', 38, 'ArrowUp', 'KeyW'],
+    ['Down', 'ArrowDown', 40, 'ArrowDown', 'KeyS'],
+    ['Left', 'ArrowLeft', 37, 'ArrowLeft', 'KeyA'],
+    ['Right', 'ArrowRight', 39, 'ArrowRight', 'KeyD'],
+    ['Cross · Accelerate', 'KeyX', 88, 'KeyZ', 'Space'],
+    ['Square · Brake', 'KeyZ', 90, 'KeyX', 'ShiftLeft'],
+    ['L1 · Shift down', 'KeyQ', 81, 'KeyQ'],
+    ['R1 · Shift up', 'KeyW', 87, 'KeyE'],
+    ['Start', 'Enter', 13, 'Enter'],
+    ['Select', 'ShiftRight', 16, 'Backspace'],
+    ['Circle', 'KeyS', 83, 'KeyC'],
+    ['Triangle', 'KeyA', 65, 'KeyV'],
+    ['L2', 'KeyE', 69, 'KeyF'],
+    ['R2', 'KeyR', 82, 'KeyR'],
+    ['L3', 'KeyT', 84, 'KeyT'],
+    ['R3', 'KeyY', 89, 'KeyY']
+  ];
+  const slots = actions.flatMap(action => action.slice(3).map(() => action));
+  const defaults = actions.flatMap(action => action.slice(3));
+  const allowed = code => typeof code === 'string' && /^[A-Za-z0-9]+$/.test(code)
+    && !/^(Escape|F2$|F11|Tab|Meta|Alt|Control|Unidentified)/.test(code);
+  let keys = defaults.slice();
+  try {
+    const saved = JSON.parse(localStorage.getItem(storage));
+    if (Array.isArray(saved) && saved.length === slots.length &&
+        saved.every(allowed) && new Set(saved).size === slots.length) keys = saved;
+  } catch { /* Storage may be disabled. */ }
+
+  let pending = -1;
+  const buttons = [];
+  function render() {
+    buttons.forEach((button, i) => {
+      button.textContent = pending === i ? 'Press key…' : keys[i].replace(/^(Key|Digit)/, '');
+      button.classList.toggle('waiting', pending === i);
+    });
+    notice.textContent = pending < 0 ? hint : 'Press a key to bind. Assigned keys swap places.';
+  }
+  function save() {
+    pending = -1;
+    render();
+    try { localStorage.setItem(storage, JSON.stringify(keys)); }
+    catch { notice.textContent = 'Storage unavailable. Changes apply to this tab only.'; }
+  }
+  for (const action of actions) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.textContent = action[0];
+    row.append(label);
+    for (const key of action.slice(3)) {
+      const button = document.createElement('button');
+      const index = buttons.length;
+      button.onclick = () => { pending = index; render(); };
+      buttons.push(button);
+      row.append(button);
+    }
+    byId('bindings').append(row);
+  }
+  byId('reset').onclick = () => { keys = defaults.slice(); save(); };
+  byId('done').onclick = () => panel.close();
+  function showPage(states) {
+    pending = -1;
+    byId('keyPage').hidden = states;
+    byId('statePage').hidden = !states;
+    byId('title').textContent = states ? 'Save states' : 'Controls';
+    byId('stateTab').setAttribute('aria-pressed', states);
+    byId('keyTab').setAttribute('aria-pressed', !states);
+    if (!states) render();
+    panel.scrollTop = 0;
+    if (!panel.open) {
+      release();
+      panel.showModal();
+    }
+  }
+  byId('states').onclick = byId('stateTab').onclick = () => showPage(true);
+  byId('controls').onclick = byId('keyTab').onclick = () => showPage(false);
+
+  // Keep only timestamps in the menu. Fetch a snapshot on demand, and commit
+  // its bytes and timestamp together so a failed overwrite retains the old save.
+  const result = byId('result');
+  const paths = [];
+  const dates = [];
+  let database, busy, command = 0, canLoad = false;
+  function drawSlots() {
+    const list = byId('slots');
+    list.replaceChildren();
+    paths.forEach((path, i) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const label = document.createElement('span');
+      label.textContent = 'Slot ' + (i + 1);
+      const date = document.createElement('small');
+      date.textContent = dates[i] ? new Date(dates[i]).toLocaleString() : 'Empty';
+      label.append(date);
+      row.append(label);
+      for (const load of [false, true]) {
+        const button = document.createElement('button');
+        button.textContent = load ? 'Load' : 'Save';
+        button.disabled = !!busy || (load && (!dates[i] || !canLoad));
+        button.onclick = () => requestState(i, load);
+        row.append(button);
+      }
+      list.append(row);
+    });
+    if (!canLoad) result.textContent += ' Loading requires the HLE scheduler.';
+  }
+  function finishState(message) {
+    busy = null;
+    result.textContent = message;
+    drawSlots();
+  }
+  function requestState(i, load) {
+    if (busy) return;
+    if (!load && dates[i] && !window.confirm('Replace the save in slot ' + (i + 1) + '?')) return;
+    busy = {i, load};
+    result.textContent = load ? 'Loading…' : 'Saving…';
+    drawSlots();
+    if (!load) {
+      command = i + 1;
+      return;
+    }
+    try {
+      const read = database.transaction('data').objectStore('data').get(paths[i]);
+      read.onerror = () => finishState('Could not read this save.');
+      read.onsuccess = () => {
+        try {
+          if (!read.result?.length) throw new Error('Missing snapshot');
+          FS.writeFile(paths[i], read.result, {canOwn: true});
+          command = -(i + 1);
+        } catch { finishState('Could not prepare this save.'); }
+      };
+    } catch { finishState('Storage unavailable. Reload to retry.'); }
+  }
+  Module['states'] = {
+    register(i, path) { paths[i] = path; },
+    ready(hle) {
+      canLoad = !!hle;
+      const unavailable = () => { result.textContent = 'Browser storage unavailable. Enable site storage and reload.'; };
+      try {
+        const open = indexedDB.open('r4.states', 1);
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore('dates');
+          open.result.createObjectStore('data');
+        };
+        open.onerror = unavailable;
+        open.onsuccess = () => {
+          database = open.result;
+          const tx = database.transaction('dates');
+          paths.forEach((path, i) => {
+            const read = tx.objectStore('dates').get(path);
+            read.onsuccess = () => { dates[i] = read.result; };
+          });
+          tx.onabort = unavailable;
+          tx.oncomplete = () => finishState('Choose a slot. The game continues while this menu is open.');
+        };
+      } catch { unavailable(); }
+    },
+    take() {
+      const next = command;
+      command = 0;
+      return next;
+    },
+    complete(load, i, ok) {
+      if (!busy || busy.i !== i || busy.load !== !!load) return;
+      if (!ok) return finishState(load ? 'Load failed. Check game and build compatibility.' : 'Save failed.');
+      if (load) return finishState('Loaded slot ' + (i + 1) + '.');
+      const failed = () => finishState('Could not store the save. Check available browser storage.');
+      try {
+        const bytes = FS.readFile(paths[i]);
+        const now = Date.now();
+        const tx = database.transaction(['data', 'dates'], 'readwrite');
+        tx.onabort = failed;
+        tx.oncomplete = () => {
+          dates[i] = now;
+          finishState('Saved slot ' + (i + 1) + ' on this device.');
+        };
+        tx.objectStore('data').put(bytes, paths[i]);
+        tx.objectStore('dates').put(now, paths[i]);
+      } catch { failed(); }
+    }
+  };
+  panel.onclose = () => canvas.focus();
+
+  async function fullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await byId('stage').requestFullscreen();
+    } catch (error) { console.warn('Fullscreen unavailable', error); }
+  }
+  byId('full').onclick = fullscreen;
+  document.addEventListener('fullscreenchange', () => {
+    release();
+    canvas.focus();
+  });
+
+  const held = new Map();
+  const counts = new Map();
+  const targets = new Set(actions.map(action => action[1]));
+  const translated = new WeakSet();
+  function send(type, [, code, keyCode]) {
+    const key = code === 'ShiftRight' ? 'Shift' : code.replace(/^Key(.)$/, (_, c) => c.toLowerCase());
+    const event = new KeyboardEvent(type, {
+      code, key, keyCode, which: keyCode, location: code === 'ShiftRight' ? 2 : 0,
+      bubbles: true, cancelable: true
+    });
+    translated.add(event);
+    canvas.dispatchEvent(event);
+  }
+  function release() {
+    for (const action of new Set(held.values())) send('keyup', action);
+    held.clear();
+    counts.clear();
+  }
+  window.addEventListener('blur', release);
+  document.addEventListener('visibilitychange', release);
+  function handle(event) {
+    if (translated.has(event)) return;
+    const {code, type, repeat} = event;
+    const down = type === 'keydown';
+    if (code === 'F2' && (!panel.open || pending < 0)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (down && !repeat) panel.open ? panel.close() : showPage(true);
+      return;
+    }
+    if (panel.open) {
+      event.stopImmediatePropagation();
+      if (pending < 0) return;
+      event.preventDefault();
+      if (!down || repeat) return;
+      if (code === 'Escape') { pending = -1; render(); return; }
+      if (!allowed(code)) { notice.textContent = 'Reserved key. Choose another.'; return; }
+      const previous = keys.indexOf(code);
+      if (previous >= 0) keys[previous] = keys[pending];
+      keys[pending] = code;
+      save();
+      return;
+    }
+    if (code === 'F11' || (code === 'Escape' && document.fullscreenElement)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (down && !repeat) fullscreen();
+      return;
+    }
+    if (!held.has(code) && (document.querySelector('.picker') ||
+        event.target.closest?.('button,input') || event.ctrlKey || event.metaKey || event.altKey)) return;
+    const action = slots[keys.indexOf(code)];
+    if (!action && !targets.has(code)) return;
+    // Suppress original SDL bindings even after a key has been reassigned.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!action || repeat || down === held.has(code)) return;
+    if (down) held.set(code, action);
+    else held.delete(code);
+    // Multiple physical keys can hold the same virtual button.
+    const count = (counts.get(action) || 0) + (down ? 1 : -1);
+    counts.set(action, count);
+    if (count === (down ? 1 : 0)) send(type, action);
+  }
+  window.addEventListener('keydown', handle, true);
+  window.addEventListener('keyup', handle, true);
+})();
