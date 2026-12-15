@@ -127,22 +127,54 @@ function pickDisc(retry) {
   }
   byId('reset').onclick = () => { keys = defaults.slice(); save(); };
   byId('done').onclick = () => panel.close();
-  function showPage(states) {
+  const videoKey = 'r4.graphics.v1';
+  const scale = byId('scale');
+  const filters = ['linear', 'textures', 'blend', 'allFrames'].map(byId);
+  let runningScale;
+  function setVideo(value) {
+    scale.value = value.scale === 2 ? '2' : '1';
+    const bits = Number.isInteger(value.flags) ? value.flags : 1;
+    filters.forEach((el, i) => { el.checked = !!(bits & (1 << i)); });
+  }
+  function updateVideo() {
+    Module['videoFlags'] = filters.reduce((bits, el, i) => bits | (Number(el.checked) << i), 0);
+    canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
+    let note = runningScale && runningScale !== Number(scale.value)
+      ? 'Save progress, reload and select the disc to change resolution.'
+      : 'Resolution is set when the game starts.';
+    try {
+      localStorage.setItem(videoKey, JSON.stringify({scale: Number(scale.value), flags: Module['videoFlags']}));
+    } catch { note += ' Browser storage unavailable.'; }
+    byId('videoNote').textContent = note;
+  }
+  try { setVideo(JSON.parse(localStorage.getItem(videoKey)) || {}); }
+  catch { setVideo({}); }
+  for (const control of [scale, ...filters]) control.onchange = updateVideo;
+  byId('performance').onclick = () => { setVideo({}); updateVideo(); };
+  Module['videoScale'] = () => {
+    runningScale = Number(scale.value);
+    updateVideo();
+    return runningScale;
+  };
+  updateVideo();
+
+  function showPage(page) {
     pending = -1;
-    byId('keyPage').hidden = states;
-    byId('statePage').hidden = !states;
-    byId('title').textContent = states ? 'Save states' : 'Controls';
-    byId('stateTab').setAttribute('aria-pressed', states);
-    byId('keyTab').setAttribute('aria-pressed', !states);
-    if (!states) render();
+    for (const name of ['state', 'key', 'video']) {
+      byId(name + 'Page').hidden = page !== name;
+      byId(name + 'Tab').setAttribute('aria-pressed', page === name);
+    }
+    byId('title').textContent = byId(page + 'Tab').textContent;
+    if (page === 'key') render();
     panel.scrollTop = 0;
     if (!panel.open) {
       release();
       panel.showModal();
     }
   }
-  byId('states').onclick = byId('stateTab').onclick = () => showPage(true);
-  byId('controls').onclick = byId('keyTab').onclick = () => showPage(false);
+  byId('states').onclick = byId('stateTab').onclick = () => showPage('state');
+  byId('controls').onclick = byId('keyTab').onclick = () => showPage('key');
+  byId('graphics').onclick = byId('videoTab').onclick = () => showPage('video');
 
   // Keep only timestamps in the menu. Fetch a snapshot on demand, and commit
   // its bytes and timestamp together so a failed overwrite retains the old save.
@@ -289,7 +321,7 @@ function pickDisc(retry) {
     if (code === 'F2' && (!panel.open || pending < 0)) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (down && !repeat) panel.open ? panel.close() : showPage(true);
+      if (down && !repeat) panel.open ? panel.close() : showPage('state');
       return;
     }
     if (panel.open) {

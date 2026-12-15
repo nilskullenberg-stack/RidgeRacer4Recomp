@@ -39,20 +39,38 @@ nav { justify-content:flex-end }
   white-space:pre-line; text-align:right; background:#101116df; color:#ffda74;
   border:1px solid #ffffff35; padding:4px 9px; font-variant-numeric:tabular-nums }
 #meter:focus-visible { outline:2px solid white }
+nav { flex-wrap:wrap }
+#videoPage label { display:flex; align-items:center; gap:10px; margin:16px 0 }
+#videoPage input { width:18px; height:18px; accent-color:#ffcb38 }
+#videoPage select { margin-left:auto; padding:7px; background:#252832; color:white; border-radius:6px }
+#videoNote { color:#ffda74 }
 </style>
 </head>
 <body>
 <header><strong>Ridge Racer <em>Type 4</em></strong>
-<nav><button id="states" title="F2">Save states</button><button id="controls">Controls</button><button id="full" title="F11">Fullscreen</button></nav></header>
+<nav><button id="states" title="F2">Save states</button><button id="controls">Controls</button><button id="graphics">Graphics</button><button id="full" title="F11">Fullscreen</button></nav></header>
 <main id="stage"><canvas id="canvas" tabindex="0" width="640" height="480"></canvas>
 <button id="meter" hidden aria-expanded="false" title="Toggle audio and speed details"></button></main>
 <dialog id="panel" aria-labelledby="title">
-<nav><button id="stateTab">Save states</button><button id="keyTab">Controls</button><button id="done">Done</button></nav>
+<nav><button id="stateTab">Save states</button><button id="keyTab">Controls</button><button id="videoTab">Graphics</button><button id="done">Done</button></nav>
 <h2 id="title">Controls</h2>
 <section id="statePage" hidden>
 <p id="result" role="status">Start the game to use save states.</p>
 <div id="slots"></div>
 <p>F2 opens this menu during play. Loading replaces current progress. Browser saves belong to this site and device.</p>
+</section>
+<section id="videoPage" hidden>
+<label>Internal resolution<select id="scale">
+<option value="1">1× · Performance</option><option value="2">2× · Higher detail</option>
+</select></label>
+<p>2× renders four times as many pixels in 3D scenes. Recorded movies keep their original detail.</p>
+<p id="videoNote" role="status"></p>
+<label><input id="linear" type="checkbox" checked> Smooth scaling to fit the screen</label>
+<label><input id="textures" type="checkbox"> Bilinear texture filtering</label>
+<label><input id="allFrames" type="checkbox"> Present every frame · target 59.94 Hz</label>
+<label><input id="blend" type="checkbox"> Blend repeated frames for smoother motion</label>
+<p>Filters apply during play. Presenting every frame disables adaptive skipping. Blending can leave trails and needs spare processing time.</p>
+<button id="performance">Restore performance defaults</button>
 </section>
 <section id="keyPage">
 <p id="notice" role="status">Choose a key, then press its replacement. Esc cancels.</p>
@@ -87,7 +105,7 @@ var Module = {canvas: document.getElementById('canvas')};
   const adaptive = new URLSearchParams(location.search).get('frameskip') !== '0';
   let reducing = false, slow = 0, baseline = 0, cooldown = 0;
   function adjustPresentation(speed, work, draw, wait, skipped) {
-    if (!adaptive || document.hidden || !Number.isFinite(draw)) {
+    if (!adaptive || (Module['videoFlags'] & 8) || document.hidden || !Number.isFinite(draw)) {
       slow = 0;
       return reducing = false;
     }
@@ -108,7 +126,7 @@ var Module = {canvas: document.getElementById('canvas')};
     }
     return reducing;
   }
-  Module['reportFrame'] = (fps, speed, fill, missing, dropped, gap, work, draw, wait, skipped, interpreted = 0) => {
+  Module['reportFrame'] = (fps, speed, fill, missing, dropped, gap, work, draw, wait, skipped, interpreted = 0, decode = 0, scale = 1) => {
     summary = fps.toFixed(1) + ' FPS · ' + Math.round(speed * 100) + '% speed';
     details = fill < 0 ? '\nAudio stats unavailable' :
       '\nAudio queue ' + Math.round(fill) + ' ms' +
@@ -118,6 +136,7 @@ var Module = {canvas: document.getElementById('canvas')};
     if (Number.isFinite(draw)) {
       details += '\nWork ' + work.toFixed(1) + ' · Draw ' + draw.toFixed(1) +
                  ' · Wait ' + wait.toFixed(1) + ' ms' +
+                 '\nVideo decode ' + decode.toFixed(1) + ' ms · ' + scale + '×' +
                  '\nSkipped presents ' + skipped +
                  '\nInterpreted ' + Math.round(interpreted) + ' insns/frame';
     }

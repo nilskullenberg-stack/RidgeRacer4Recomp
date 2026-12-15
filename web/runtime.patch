@@ -95,11 +95,21 @@
 +#endif
  }
 
-@@ -5301,5 +5337,15 @@
+@@ -5301,5 +5337,25 @@
  static void netplay_hold_last_present_tick(void);
 
 +extern "C" void web_scanout15(const GpuDisplayInfo*, uint32_t*, uint32_t, uint32_t);
-+extern "C" double web_wait_ms;
++extern "C" double web_wait_ms, web_decode_ms;
++static void web_apply_filters(int settings) {
++    static int previous = -1;
++    if (previous == settings) return;
++    previous = settings;
++    g_video_aa = (settings & 1) != 0;
++    g_video_texfilter = (settings >> 1) & 1;
++    gr_set_texture_filter(g_video_texfilter);
++    psx_smooth_60fps_set((settings >> 2) & 1);
++    smooth_60_reset();
++}
 +static unsigned web_presents, web_skipped;
 +static double web_draw_ms;
 +static bool web_reduce_presents;
@@ -111,13 +121,13 @@
 +    ++web_presents;
      uint64_t now;
      uint32_t gap;
-@@ -7063,4 +7109,5 @@
+@@ -7063,4 +7119,5 @@
      }
 
 +    WebDrawScope draw_scope;
      /* ---- Display from our VRAM ---- */
      probe_reached = 1;
-@@ -7109,4 +7156,16 @@
+@@ -7109,4 +7166,16 @@
              return ep;
          }
 +        // Under sustained display pressure omit at most one out of three
@@ -134,7 +144,7 @@
 +        } else skip_phase = 0;
          s_disabled_frame_presented = false;
          s_force_present_after_load = false;
-@@ -7281,9 +7340,5 @@
+@@ -7281,9 +7350,5 @@
                  depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
              } else {
 -                for (uint32_t y = 0; y < h; y++) {
@@ -145,7 +155,7 @@
 +                web_scanout15(&di, sdl_pixel_buf, present_w, h);
              }
          }
-@@ -7529,5 +7584,74 @@
+@@ -7529,5 +7594,75 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -160,7 +170,7 @@
 +    if (!start) {
 +        start = now;
 +        last_interpreted = g_dirty_ram_insns_run;
-+        web_wait_ms = web_draw_ms = 0;
++        web_decode_ms = web_wait_ms = web_draw_ms = 0;
 +        web_presents = 0;
 +        return;
 +    }
@@ -190,11 +200,11 @@
 +        ? double(g_dirty_ram_insns_run - last_interpreted) / frames : 0;
 +    last_interpreted = g_dirty_ram_insns_run;
 +    web_reduce_presents = EM_ASM_INT({
-+        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
++        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
 +    }, web_presents * 1000.0 / elapsed, speed, fill, missing, dropped,
-+       web_max_pull_gap, work, draw, wait, web_skipped, interpreted);
++       web_max_pull_gap, work, draw, wait, web_skipped, interpreted, web_decode_ms / frames, g_video_scale);
 +    web_skipped = 0;
-+    web_draw_ms = web_wait_ms = 0;
++    web_decode_ms = web_draw_ms = web_wait_ms = 0;
 +    web_max_pull_gap = 0;
 +    web_presents = frames = 0;
 +    start = now;
@@ -208,6 +218,7 @@
 +        if (!savestate_submit_slot(slot, request > 0))
 +            psx_frontend_on_savestate_notify(request < 0, slot, 0);
 +    }
++    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
 +    web_frame_paced = 0;
 +    web_present_frame();
 +    // Turbo, skipped presents and early returns can all bypass the pacer.
@@ -220,26 +231,40 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -12182,4 +12306,5 @@
+@@ -12182,4 +12317,5 @@
      };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-@@ -12191,4 +12316,5 @@
+@@ -12191,4 +12327,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13605,5 +13731,5 @@
+@@ -13256,4 +13393,6 @@
+      * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
+      * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
++    // Allocate the matching render targets once, after disc selection.
++    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
+     if (g_video_scale < 1) g_video_scale = 1;
+     if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
+@@ -13283,5 +13422,5 @@
+     const int requested_scale = g_video_scale;
+     g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
+-    gr_set_texture_filter(g_video_texfilter);
++    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
+     /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
+      * with both off every setter below leaves the tracking caches disabled and
+@@ -13605,5 +13744,5 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -13617,4 +13743,7 @@
+@@ -13617,4 +13756,7 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // Recover from short production stalls before the queue empties.
@@ -247,7 +272,16 @@
 +                cfg.slew_pp_per_s = 3.0;
                  if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
              }
-@@ -14077,4 +14206,11 @@
+@@ -13650,4 +13792,8 @@
+      * widescreen hack); the present path letterboxes to the same aspect, so
+      * the image scales to fill the larger window with no further distortion. */
++    // Let the browser scale to the viewport instead of asking SDL to
++    // composite a full desktop-sized buffer for every low-resolution frame.
++    g_video_win_w = 640 * g_video_scale;
++    g_video_win_w_explicit = true;
+     int game_w = g_video_win_w, game_h = 0;
+     clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
+@@ -14077,4 +14223,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
@@ -292,6 +326,79 @@
 +    }
  }
 
+--- a/src/dirty_ram_interp.c
++++ b/src/dirty_ram_interp.c
+@@ -1496,4 +1496,18 @@
+ }
+
++/* Hot overlay loops repeatedly decode the same register dependencies.
++ * Cache only the pure mask, tagged by the complete instruction so changes
++ * to RAM and savestate restores cannot reuse a stale value. */
++static inline uint32_t web_dep_mask(uint32_t pc, uint32_t insn) {
++    static struct { uint32_t word, mask; } cache[4096];
++    const unsigned slot = (pc >> 2) & 4095u;
++    if (!insn) return psx_cyc_dep_res_mask(0);
++    if (cache[slot].word != insn) {
++        cache[slot].mask = psx_cyc_dep_res_mask(insn);
++        cache[slot].word = insn;
++    }
++    return cache[slot].mask;
++}
++
+ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
+                                   uint32_t *next_pc_out) {
+@@ -1523,5 +1537,5 @@
+      * old flat per-instruction psx_advance_cycles(psx_instr_base_cycles). */
+     if (!(opc >= 0x20u && opc <= 0x26u))
+-        interp_cyc_step(cpu, psx_cyc_dep_res_mask(insn));
++        interp_cyc_step(cpu, web_dep_mask(pc, insn));
+ #endif
+
+@@ -2879,5 +2893,9 @@
+
+     /* Per-PC entry counter (visible via dirty_ram_stats). */
++#ifdef PSX_NO_DEBUG_TOOLS
++    DirtyRamPcEntry *pc_entry = NULL; /* No TCP dirty_ram_stats in the browser. */
++#else
+     DirtyRamPcEntry *pc_entry = pc_table_get_or_insert(phys);
++#endif
+     if (pc_entry) pc_entry->hits++;
+     {
+--- a/src/mdec.c
++++ b/src/mdec.c
+@@ -648,5 +648,14 @@
+ uint32_t mdec_get_decode_count(void) { return g_mdec_decode_count; }
+
++#include <emscripten.h>
++double web_decode_ms;
++static void decode_payload(void);
+ static void execute_decode(void) {
++    double start = emscripten_get_now();
++    decode_payload();
++    web_decode_ms += emscripten_get_now() - start;
++}
++
++static void decode_payload(void) {
+     uint32_t pos = 0;
+     uint32_t end = mdec.input_count;
+@@ -923,11 +932,10 @@
+             uint32_t n = max_words - moved;
+             if (n > need_words) n = need_words;
+-            for (uint32_t i = 0; i < n; i++) {
+-                uint32_t value = src[moved++];
+-                mdec.input[mdec.input_count++] = (uint16_t)value;
+-                if (mdec.input_count < mdec.expected_halfwords) {
+-                    mdec.input[mdec.input_count++] = (uint16_t)(value >> 16);
+-                }
+-            }
++            /* Wasm memory is little-endian. Preserve the final odd halfword. */
++            uint32_t halfwords = n * 2u;
++            if (halfwords > need_hw) halfwords = need_hw;
++            memcpy(mdec.input + mdec.input_count, src + moved, halfwords * 2u);
++            mdec.input_count += halfwords;
++            moved += n;
+             if (mdec.input_count >= mdec.expected_halfwords) {
+                 execute_command();
 --- a/src/frame_pacing.c
 +++ b/src/frame_pacing.c
 @@ -44,4 +44,32 @@

@@ -4,7 +4,7 @@ find_program(PSX_PATCH patch REQUIRED)
 set(web_runtime "${CMAKE_CURRENT_BINARY_DIR}/web-runtime")
 set(web_patch "${CMAKE_CURRENT_LIST_DIR}/runtime.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${web_patch}")
-set(web_sources main.cpp gpu.c frame_pacing.c host_time.c crash_trace.c
+set(web_sources main.cpp gpu.c dirty_ram_interp.c mdec.c frame_pacing.c host_time.c crash_trace.c
     debug_server.c overlay_capture.c gpu_gl_renderer.c)
 configure_file("${PSXRECOMP_ROOT}/runtime/runtime.cmake"
                "${web_runtime}/runtime.cmake" COPYONLY)
@@ -26,3 +26,6 @@ endforeach()
 # wasm32 has no POSIX ucontext. Keep the existing scheduler and fiber ABI.
 list(REMOVE_ITEM PSXRECOMP_RUNTIME_SOURCES "${PSXRECOMP_ROOT}/runtime/src/psx_fiber.c")
 list(APPEND PSXRECOMP_RUNTIME_SOURCES "${CMAKE_CURRENT_LIST_DIR}/psx_fiber.c")
+
+# Select the decoder's checked SSE2 kernels via Emscripten's Wasm SIMD headers.
+set_property(SOURCE "${web_runtime}/src/mdec.c" APPEND PROPERTY COMPILE_OPTIONS -msse2)

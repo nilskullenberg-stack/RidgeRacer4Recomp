@@ -27,6 +27,25 @@ def check_panel(page):
     page.route("http://localhost/**", lambda route: route.fulfill(
         body=html, content_type="text/html"))
     page.goto("http://localhost/")
+    page.click("#graphics")
+    assert page.evaluate("Module.videoFlags") == 1
+    page.select_option("#scale", "2")
+    page.check("#textures")
+    page.check("#blend")
+    assert page.evaluate("Module.videoFlags") == 7
+    page.reload()
+    assert page.evaluate("Module.videoScale()") == 2
+    assert page.evaluate("Module.videoFlags") == 7
+    page.click("#graphics")
+    page.check("#allFrames")
+    assert page.evaluate("Module.videoFlags") == 15
+    assert all(page.evaluate("Module.reportFrame(36, .60, 5, 400, 0, 45, 22, 5, .8, 0)") == 0
+               for _ in range(3))
+    page.click("#performance")
+    assert "reload" in page.locator("#videoNote").inner_text()
+    page.reload()
+    assert page.evaluate("Module.videoScale()") == 1
+    assert page.evaluate("Module.videoFlags") == 1
     page.evaluate("() => Promise.all([Module.nextTask(), Module.nextTask()])")
     page.evaluate("Module.reportFrame(29.97, 1, 125, 2.5, 0, 46)")
     meter = page.locator("#meter")
@@ -43,6 +62,8 @@ def check_panel(page):
     page.click("#full")
     page.wait_for_function("!!document.fullscreenElement")
     assert meter.is_visible()
+    page.evaluate("Module.reportFrame(59.94, 1, 150, 0, 0, 42, 11, 1, 4, 0, 11000, 2.4, 2)")
+    assert "Video decode 2.4 ms · 2×" in meter.inner_text()
     page.evaluate("Module.reportFrame(40, 0.67, -1, 0, 0, 0)")
     assert "Audio stats unavailable" in meter.inner_text()
     start_runtime(page)

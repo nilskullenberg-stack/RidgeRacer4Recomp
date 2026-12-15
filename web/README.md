@@ -79,3 +79,25 @@ omit one in three ordinary software presentations. Simulation, input and audio
 continue on every tick. The meter shows how many presentations were omitted
 in the last interval. The runtime backs off when speed does not improve or
 full cadence fits again. Append `?frameskip=0` to disable this for comparison.
+
+## Graphics
+
+Open **Graphics** before choosing the disc, or use F2 → Graphics in fullscreen.
+Settings persist on this origin. Select 1× for performance or 2× to render
+supported 3D scenes at double width and height. Choose the resolution before
+loading the disc. Changes during a session take effect on the next launch.
+Save progress before reloading. The meter shows the active renderer scale.
+Recorded video still has its original detail.
+
+The other options apply during play. Smooth scaling filters the final image.
+Bilinear filtering samples neighbouring texture pixels in the software
+renderer. Frame blending can soften repeated-frame motion in eligible 3D
+scenes at the cost of possible trails. Present every frame disables adaptive
+skipping. It cannot increase the source animation rate or make slow hardware
+meet the 16.7 ms budget. Restore performance defaults to return to 1× with
+smooth display scaling and adaptive presentation.
+
+**Video decode** measures MDEC decode work averaged per simulated frame.
+It is included in Work. Compare the same scene at 1× before enabling
+enhancements. A zero audio queue with high Work and little Wait suggests
+audio production is falling behind real time.
