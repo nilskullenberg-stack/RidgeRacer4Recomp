@@ -1,0 +1,72 @@
+"""Run with Python Playwright and Chromium. Simulates the Wasm side of the menu."""
+from pathlib import Path
+from shutil import which
+
+from playwright.sync_api import sync_playwright
+
+
+def start_runtime(page):
+    page.evaluate("""() => {
+        window.FS = {
+            readFile: () => new Uint8Array([1, 2, 3]),
+            writeFile: (path, data) => window.loaded = [path, ...data]
+        };
+        for (let i = 0; i < 12; i++) Module.states.register(i, '/openbios/slot' + i);
+        Module.states.ready(1);
+    }""")
+    page.keyboard.press("F2")
+    page.wait_for_selector("#slots .row")
+    assert page.locator("#slots .row").count() == 12
+
+
+def check_panel(page):
+    web = Path(__file__).parent
+    script = (web / "disc-picker.js").read_text(encoding="utf-8")
+    html = (web / "shell.html").read_text(encoding="utf-8")
+    html = html.replace("{{{ SCRIPT }}}", f"<script>{script}</script>")
+    page.route("http://localhost/**", lambda route: route.fulfill(
+        body=html, content_type="text/html"))
+    page.goto("http://localhost/")
+    page.click("#full")
+    page.wait_for_function("!!document.fullscreenElement")
+    start_runtime(page)
+    row = page.locator("#slots .row").first
+    save = row.get_by_text("Save", exact=True)
+    load = row.get_by_text("Load", exact=True)
+    assert load.is_disabled()
+    save.click()
+    assert page.evaluate("Module.states.take()") == 1
+    assert page.evaluate("Module.states.take()") == 0
+    page.evaluate("Module.states.complete(0, 0, 1)")
+    page.wait_for_function("document.querySelector('#result').textContent.startsWith('Saved')")
+
+    page.on("dialog", lambda dialog: dialog.accept())
+    save.click()
+    assert page.evaluate("Module.states.take()") == 1
+    page.evaluate("Module.states.complete(0, 0, 0)")
+    assert "failed" in page.locator("#result").inner_text()
+    page.reload()
+    start_runtime(page)
+    load.click()
+    page.wait_for_function("!!window.loaded")
+    assert page.evaluate("window.loaded") == ["/openbios/slot0", 1, 2, 3]
+    assert page.evaluate("Module.states.take()") == -1
+    page.evaluate("Module.states.complete(1, 0, 1)")
+    assert "Loaded" in page.locator("#result").inner_text()
+
+    page.click("#keyTab")
+    page.locator("#bindings .row").filter(has_text="Cross").locator("button").first.click()
+    page.keyboard.press("j")
+    page.keyboard.press("F2")
+    assert not page.locator("#panel").is_visible()
+    page.reload()
+    page.evaluate("() => { Module.canvas.onkeydown = e => window.translated = e.code; }")
+    page.keyboard.press("j")
+    assert page.evaluate("window.translated") == "KeyX"
+
+
+if __name__ == "__main__":
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=which("chromium"))
+        check_panel(browser.new_page(device_scale_factor=1.5))
+        browser.close()

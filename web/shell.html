@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ridge Racer Type 4</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column;
+  color-scheme:dark; background:#101116; color:#fafafa; font:15px system-ui }
+header,nav,.row { display:flex; align-items:center; gap:8px }
+header { padding:12px 3vw; justify-content:space-between; flex-wrap:wrap }
+strong { font:italic 900 17px system-ui; text-transform:uppercase }
+em { color:#ffcb38 }
+button,input::file-selector-button { font:inherit; font-weight:600; background:#252832;
+  color:white; border:1px solid #424653; border-radius:6px; padding:8px 12px; cursor:pointer }
+button:hover,button:focus-visible,#full,input::file-selector-button,.waiting { background:#ffcb38; color:#151515 }
+main { position:relative; flex:1; min-height:0; display:grid; place-items:center; background:black }
+canvas { position:absolute; width:var(--w,100%) !important; height:var(--h,100%) !important;
+  object-fit:contain; outline:none }
+.picker,dialog { background:#171920; color:white; border:1px solid #383b45;
+  border-radius:14px; padding:22px; width:min(94vw,460px); max-height:90%; overflow:auto }
+.picker { position:relative; z-index:1 }
+input { width:100% }
+dialog::backdrop { background:#000b }
+h2 { margin:16px 0 0 }
+button:disabled { opacity:.45; cursor:default }
+button[aria-pressed=true] { color:#ffcb38; background:#343023 }
+#panel > nav { position:sticky; top:0; background:#171920; padding:4px 0 }
+#slots small { display:block; color:#bdc1ca }
+#panel nav button { padding:7px; font-size:14px }
+#panel { max-height:88dvh }
+p,#notice { color:#c0c5d1 }
+.row { margin:6px 0 }
+.row span { flex:1 }
+.row button { width:26%; padding:6px 2px; overflow-wrap:anywhere }
+nav { justify-content:flex-end }
+</style>
+</head>
+<body>
+<header><strong>Ridge Racer <em>Type 4</em></strong>
+<nav><button id="states" title="F2">Save states</button><button id="controls">Controls</button><button id="full" title="F11">Fullscreen</button></nav></header>
+<main id="stage"><canvas id="canvas" tabindex="0" width="640" height="480"></canvas></main>
+<dialog id="panel" aria-labelledby="title">
+<nav><button id="stateTab">Save states</button><button id="keyTab">Controls</button><button id="done">Done</button></nav>
+<h2 id="title">Controls</h2>
+<section id="statePage" hidden>
+<p id="result" role="status">Start the game to use save states.</p>
+<div id="slots"></div>
+<p>F2 opens this menu during play. Loading replaces current progress. Browser saves belong to this site and device.</p>
+</section>
+<section id="keyPage">
+<p id="notice" role="status">Choose a key, then press its replacement. Esc cancels.</p>
+<div id="bindings"></div>
+<nav><button id="reset">Restore defaults</button></nav></section>
+</dialog>
+<script>
+var Module = {canvas: document.getElementById('canvas')};
+(() => {
+  const canvas = Module.canvas;
+  const stage = document.getElementById('stage');
+  // SDL owns the backing store. Snap the displayed 4:3 rectangle to device pixels.
+  function fit() {
+    const ratio = window.devicePixelRatio || 1;
+    const unit = Math.floor(ratio * Math.min(stage.clientWidth / 4, stage.clientHeight / 3));
+    canvas.style.setProperty('--w', 4 * unit / ratio + 'px');
+    canvas.style.setProperty('--h', 3 * unit / ratio + 'px');
+  }
+  new ResizeObserver(fit).observe(stage);
+  window.addEventListener('resize', fit);
+  fit();
+})();
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>
