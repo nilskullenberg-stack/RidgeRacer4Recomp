@@ -90,6 +90,19 @@ var Module = {canvas: document.getElementById('canvas')};
     channel.port2.postMessage(0);
   });
 
+  Module['whenVisible'] = () => new Promise(resolve => {
+    function resume() {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', resume);
+      slow = cooldown = 0;
+      reducing = false;
+      meter.hidden = true;
+      resolve();
+    }
+    document.addEventListener('visibilitychange', resume);
+    resume();
+  });
+
   const meter = document.getElementById('meter');
   let summary = '', details = '';
   function updateMeter() {

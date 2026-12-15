@@ -27,6 +27,19 @@ def check_panel(page):
     page.route("http://localhost/**", lambda route: route.fulfill(
         body=html, content_type="text/html"))
     page.goto("http://localhost/")
+    page.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+        window.resumed = false;
+        Module.whenVisible().then(() => window.resumed = true);
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    assert not page.evaluate("window.resumed")
+    page.evaluate("""() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    page.wait_for_function("window.resumed")
+    page.evaluate("Module.whenVisible()")
     page.click("#graphics")
     assert page.evaluate("Module.videoFlags") == 1
     page.select_option("#scale", "2")

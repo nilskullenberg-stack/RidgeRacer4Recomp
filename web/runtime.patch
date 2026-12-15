@@ -155,26 +155,38 @@
 +                web_scanout15(&di, sdl_pixel_buf, present_w, h);
              }
          }
-@@ -7529,5 +7594,75 @@
+@@ -7529,5 +7594,100 @@
  }
 
 +#ifdef __EMSCRIPTEN__
 +extern "C" int web_frame_paced;
 +extern "C" void web_wait(unsigned ms);
 +
-+static void web_report_frame() {
++EM_ASYNC_JS(void, web_wait_for_visibility, (), {
++    await Module['whenVisible']();
++});
++
++static void web_report_frame(bool resumed) {
 +    const double now = emscripten_get_now();
 +    static double start;
 +    static uint64_t last_interpreted;
 +    static unsigned frames;
-+    if (!start) {
++    static uint64_t last_missing, last_dropped;
++    if (!start || resumed) {
 +        start = now;
++        frames = web_skipped = 0;
++        web_max_pull_gap = 0;
++        if (s_drc_ready) {
++            rab_stats st;
++            rab_get_stats(&s_drc, &st);
++            last_missing = st.underrun_events;
++            last_dropped = st.overflow_drops;
++        }
 +        last_interpreted = g_dirty_ram_insns_run;
 +        web_decode_ms = web_wait_ms = web_draw_ms = 0;
 +        web_presents = 0;
 +        return;
 +    }
-+    static uint64_t last_missing, last_dropped;
 +    ++frames;
 +    const double elapsed = now - start;
 +    if (elapsed < 1000.0) return;
@@ -223,7 +235,20 @@
 +    web_present_frame();
 +    // Turbo, skipped presents and early returns can all bypass the pacer.
 +    if (!web_frame_paced) web_wait(0);
-+    web_report_frame();
++    // Pause on the runtime stack, never by re-entering suspended Wasm
++    // from a visibilitychange handler. Do not replay time spent hidden.
++    const bool hidden = EM_ASM_INT({ return document.hidden ? 1 : 0; });
++    if (hidden) {
++        const bool playing = sdl_audio_device &&
++            SDL_GetAudioDeviceStatus(sdl_audio_device) == SDL_AUDIO_PLAYING;
++        if (playing) SDL_PauseAudioDevice(sdl_audio_device, 1);
++        web_wait_for_visibility();
++        s_frame_pacer = FramePacer{ 0 };
++        web_last_pull = 0;
++        web_reduce_presents = false;
++        if (playing) SDL_PauseAudioDevice(sdl_audio_device, 0);
++    }
++    web_report_frame(hidden);
 +}
 +static void web_present_frame(void) {
 +#else
@@ -231,40 +256,40 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -12182,4 +12317,5 @@
+@@ -12182,4 +12342,5 @@
      };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-@@ -12191,4 +12327,5 @@
+@@ -12191,4 +12352,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13256,4 +13393,6 @@
+@@ -13256,4 +13418,6 @@
       * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
       * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
 +    // Allocate the matching render targets once, after disc selection.
 +    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
      if (g_video_scale < 1) g_video_scale = 1;
      if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
-@@ -13283,5 +13422,5 @@
+@@ -13283,5 +13447,5 @@
      const int requested_scale = g_video_scale;
      g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
 -    gr_set_texture_filter(g_video_texfilter);
 +    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
      /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
       * with both off every setter below leaves the tracking caches disabled and
-@@ -13605,5 +13744,5 @@
+@@ -13605,5 +13769,5 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -13617,4 +13756,7 @@
+@@ -13617,4 +13781,7 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // Recover from short production stalls before the queue empties.
@@ -272,7 +297,7 @@
 +                cfg.slew_pp_per_s = 3.0;
                  if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
              }
-@@ -13650,4 +13792,8 @@
+@@ -13650,4 +13817,8 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
 +    // Let the browser scale to the viewport instead of asking SDL to
@@ -281,7 +306,7 @@
 +    g_video_win_w_explicit = true;
      int game_w = g_video_win_w, game_h = 0;
      clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
-@@ -14077,4 +14223,11 @@
+@@ -14077,4 +14248,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {

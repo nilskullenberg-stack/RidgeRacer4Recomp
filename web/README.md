@@ -101,3 +101,8 @@ smooth display scaling and adaptive presentation.
 It is included in Work. Compare the same scene at 1× before enabling
 enhancements. A zero audio queue with high Work and little Wait suggests
 audio production is falling behind real time.
+
+When the browser hides the game tab, the runtime pauses at a frame boundary
+and pauses SDL audio. Returning resumes the game and starts a fresh timing
+sample. Visible windows can still run simultaneously. Close other copies
+when measuring performance.
