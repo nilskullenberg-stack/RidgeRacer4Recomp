@@ -27,8 +27,17 @@ def check_panel(page):
     page.route("http://localhost/**", lambda route: route.fulfill(
         body=html, content_type="text/html"))
     page.goto("http://localhost/")
+    page.evaluate("() => Promise.all([Module.nextTask(), Module.nextTask()])")
+    page.evaluate("Module.reportFrame(29.97, 1, 125, 2.5, 0, 46)")
+    meter = page.locator("#meter")
+    assert meter.inner_text() == "30.0 FPS · 100% speed"
+    meter.click()
+    assert "Underrun 2.5 ms" in meter.inner_text()
     page.click("#full")
     page.wait_for_function("!!document.fullscreenElement")
+    assert meter.is_visible()
+    page.evaluate("Module.reportFrame(40, 0.67, -1, 0, 0, 0)")
+    assert "Audio stats unavailable" in meter.inner_text()
     start_runtime(page)
     row = page.locator("#slots .row").first
     save = row.get_by_text("Save", exact=True)

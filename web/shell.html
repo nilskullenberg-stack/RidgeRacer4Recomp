@@ -35,12 +35,17 @@ p,#notice { color:#c0c5d1 }
 .row span { flex:1 }
 .row button { width:26%; padding:6px 2px; overflow-wrap:anywhere }
 nav { justify-content:flex-end }
+#meter { position:absolute; top:8px; right:8px; z-index:1; font:600 13px/1.6 monospace;
+  white-space:pre-line; text-align:right; background:#101116df; color:#ffda74;
+  border:1px solid #ffffff35; padding:4px 9px; font-variant-numeric:tabular-nums }
+#meter:focus-visible { outline:2px solid white }
 </style>
 </head>
 <body>
 <header><strong>Ridge Racer <em>Type 4</em></strong>
 <nav><button id="states" title="F2">Save states</button><button id="controls">Controls</button><button id="full" title="F11">Fullscreen</button></nav></header>
-<main id="stage"><canvas id="canvas" tabindex="0" width="640" height="480"></canvas></main>
+<main id="stage"><canvas id="canvas" tabindex="0" width="640" height="480"></canvas>
+<button id="meter" hidden aria-expanded="false" title="Toggle audio and speed details"></button></main>
 <dialog id="panel" aria-labelledby="title">
 <nav><button id="stateTab">Save states</button><button id="keyTab">Controls</button><button id="done">Done</button></nav>
 <h2 id="title">Controls</h2>
@@ -57,6 +62,36 @@ nav { justify-content:flex-end }
 <script>
 var Module = {canvas: document.getElementById('canvas')};
 (() => {
+  // Each message resumes exactly one suspended frame, even if a second
+  // caller queues work before the browser delivers the first message.
+  const channel = new MessageChannel();
+  const queue = [];
+  channel.port1.onmessage = () => queue.shift()();
+  Module['nextTask'] = () => new Promise(resolve => {
+    queue.push(resolve);
+    channel.port2.postMessage(0);
+  });
+
+  const meter = document.getElementById('meter');
+  let summary = '', details = '';
+  function updateMeter() {
+    meter.textContent = summary + (meter.getAttribute('aria-expanded') === 'true' ? details : '');
+  }
+  meter.onclick = () => {
+    meter.setAttribute('aria-expanded', meter.getAttribute('aria-expanded') !== 'true');
+    updateMeter();
+    Module.canvas.focus();
+  };
+  Module['reportFrame'] = (fps, speed, fill, missing, dropped, gap) => {
+    summary = fps.toFixed(1) + ' FPS · ' + Math.round(speed * 100) + '% speed';
+    details = fill < 0 ? '\nAudio stats unavailable' :
+      '\nAudio queue ' + Math.round(fill) + ' ms' +
+      '\nUnderrun ' + missing.toFixed(1) + ' ms' +
+      '\nDropped ' + dropped.toFixed(1) + ' ms' +
+      '\nMax callback gap ' + Math.round(gap) + ' ms';
+    meter.hidden = false;
+    updateMeter();
+  };
   const canvas = Module.canvas;
   const stage = document.getElementById('stage');
   // SDL owns the backing store. Snap the displayed 4:3 rectangle to device pixels.

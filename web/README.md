@@ -25,7 +25,7 @@ license when distributing the build. Keep disc images out of the build tree.
 `runtime.patch` there. When updating the submodule, check the patch against
 the new revision and configure a fresh build. The web target substitutes
 `psx_fiber.c` for the POSIX fiber implementation. Frame pacing yields through
-Asyncify, including a zero-delay yield for frames that bypass pacing.
+Asyncify, using a MessageChannel task when no timer delay is due.
 
 The default configuration uses the software renderer. Requesting a WebGL2
 context does not convert desktop GLSL shaders to GLSL ES.
@@ -42,3 +42,26 @@ Browser slots use IndexedDB on the current origin. Reopen the same site
 Clearing site data removes saves and bindings. These slots are separate from
 memory cards. Only saves made through the browser panel are persisted there.
 The web build targets browsers with WebAssembly SIMD and bulk memory support.
+
+## Frame and audio meter
+
+The top-right meter updates about once per second. FPS counts runtime
+presentations, including repeated images. Speed compares simulated vblanks
+with the guest clock. A game that presents every other vblank can show
+30 FPS at 100% speed. These readings do not measure monitor refresh.
+
+Click the meter to expand it, including in fullscreen. Read it during a race
+with the tab in front. Ignore the first interval after switching tabs.
+
+- **Audio queue** measures buffered source audio at the sample time. The
+  controller targets 180 ms before a pull. Each 2048-frame pull consumes
+  roughly 43–46 ms at 48 or 44.1 kHz.
+- **Underrun** measures missing output audio during the last interval.
+  Low speed and rising underruns indicate the game is falling behind.
+- **Dropped** measures source audio discarded when the ring overflows.
+- **Max callback gap** measures the longest time between SDL pulls.
+  Long gaps can indicate delayed browser callbacks even with a full queue.
+  The counters cannot measure glitches downstream in the audio device.
+
+Run `python3 web/test-panel.py` with Playwright and Chromium installed to
+exercise the UI with simulated runtime data.

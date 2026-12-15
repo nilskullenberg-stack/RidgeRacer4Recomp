@@ -38,10 +38,9 @@ if(EMSCRIPTEN)
   target_include_directories(psx-runtime PRIVATE "${PSXRECOMP_ROOT}/runtime/src")
   target_compile_options(psx-runtime PRIVATE -mbulk-memory -msimd128 -sUSE_SDL=2 $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
   target_link_options(psx-runtime PRIVATE
-    # Keep runtime waits, disc selection and fiber swaps instrumented.
+    # Generated functions can yield through interrupt checks and fiber swaps.
     -mbulk-memory -msimd128
     -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536
-    "-sASYNCIFY_REMOVE=bc_80*,func_80*"
     --shell-file "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
     --pre-js "${CMAKE_CURRENT_SOURCE_DIR}/web/disc-picker.js"
     -sSTACK_SIZE=8388608 -sMINIFY_HTML=0

@@ -27,12 +27,14 @@
 +#endif
  #if defined(PSX_SDL3)
  /*
-@@ -987,2 +991,5 @@
+@@ -986,4 +990,7 @@
+ static void savestate_input_guard_arm(void);
  extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) {
 +    EM_ASM({
 +        Module['states'].complete($0, $1, $2);
 +    }, is_load, slot, ok);
      char buf[64];
+     const int disp = slot + 1;
 @@ -1750,7 +1757,13 @@
   * teardown resets them and macOS otherwise supplies a legacy 2.1 context. */
  static void configure_core_gl_context_attributes() {
@@ -47,7 +49,20 @@
 +#endif
      SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
      SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-@@ -2601,4 +2614,11 @@
+@@ -2091,7 +2104,12 @@
+ }
+
++static double web_last_pull, web_max_pull_gap;
+ static void sdl_drc_callback(void* /*user*/, Uint8* stream, int len) {
+     if (!s_drc_ready) { std::memset(stream, 0, (size_t)len); return; }
+     int frames = len / (int)(2 * sizeof(int16_t)); /* stereo S16 */
++    const double now = emscripten_get_now();
++    if (web_last_pull && now - web_last_pull > web_max_pull_gap)
++        web_max_pull_gap = now - web_last_pull;
++    web_last_pull = now;
+     rab_pull(&s_drc, reinterpret_cast<int16_t*>(stream), frames);
+     /* T3 tap in bridge mode: the exact device-rate bytes the host consumes.
+@@ -2601,4 +2619,11 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -59,7 +74,7 @@
 +
  static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::path& config_disc,
                                                        const char* disc_override,
-@@ -2634,4 +2654,14 @@
+@@ -2634,4 +2659,14 @@
      }
 
 +#ifdef __EMSCRIPTEN__
@@ -74,17 +89,57 @@
 +#else
      launcher_info((s_picker_game_name + " — game disc image needed").c_str(),
          "Step 2 of 2 — game disc image\n\n"
-@@ -2659,4 +2689,5 @@
+@@ -2659,4 +2694,5 @@
          }
      }
 +#endif
  }
 
-@@ -7529,5 +7560,24 @@
+@@ -5301,5 +5337,7 @@
+ static void netplay_hold_last_present_tick(void);
+
++static unsigned web_presents;
+ static void netplay_note_present(void) {
++    ++web_presents;
+     uint64_t now;
+     uint32_t gap;
+@@ -7529,5 +7567,57 @@
  }
 
 +#ifdef __EMSCRIPTEN__
 +extern "C" int web_frame_paced;
++extern "C" void web_wait(unsigned ms);
++
++static void web_report_frame() {
++    const double now = emscripten_get_now();
++    static double start = now;
++    static unsigned frames;
++    static uint64_t last_missing, last_dropped;
++    ++frames;
++    const double elapsed = now - start;
++    if (elapsed < 1000.0) return;
++    // SDL2's single-threaded browser callback cannot race this snapshot.
++    double fill = -1, missing = 0, dropped = 0;
++    if (s_drc_ready && g_audio_host_rate > 0) {
++        rab_stats st;
++        rab_get_stats(&s_drc, &st);
++        fill = rab_fill_ms(&s_drc);
++        // The bridge increments underrun_events once per missing output frame.
++        if (st.underrun_events >= last_missing)
++            missing = (st.underrun_events - last_missing) * 1000.0 / g_audio_host_rate;
++        if (st.overflow_drops >= last_dropped)
++            dropped = (st.overflow_drops - last_dropped) * 1000.0 / s_drc.cfg.source_rate;
++        last_missing = st.underrun_events;
++        last_dropped = st.overflow_drops;
++    }
++    EM_ASM({
++        Module['reportFrame']($0, $1, $2, $3, $4, $5);
++    }, web_presents * 1000.0 / elapsed, frames * g_guest_frame_period_ms / elapsed,
++       fill, missing, dropped, web_max_pull_gap);
++    web_max_pull_gap = 0;
++    web_presents = frames = 0;
++    start = now;
++}
 +static void web_present_frame(void);
  static void sdl_vblank_present(void) {
 +    // Queue at a frame boundary, never re-enter Wasm during an Asyncify wait.
@@ -97,7 +152,8 @@
 +    web_frame_paced = 0;
 +    web_present_frame();
 +    // Turbo, skipped presents and early returns can all bypass the pacer.
-+    if (!web_frame_paced) emscripten_sleep(0);
++    if (!web_frame_paced) web_wait(0);
++    web_report_frame();
 +}
 +static void web_present_frame(void) {
 +#else
@@ -105,26 +161,35 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -12183,4 +12233,5 @@
+@@ -12182,4 +12272,5 @@
+     };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-             try {
-@@ -12191,4 +12242,5 @@
+@@ -12191,4 +12282,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13605,5 +13657,5 @@
+@@ -13605,5 +13697,5 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -14078,3 +14130,10 @@
+@@ -13617,4 +13709,7 @@
+                 cfg.source_rate = 44100.0;            /* SPU render rate */
+                 cfg.host_rate   = (double)have.freq;  /* actual device rate */
++                // Recover from short production stalls before the queue empties.
++                cfg.max_correction = 0.015;
++                cfg.slew_pp_per_s = 3.0;
+                 if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
+             }
+@@ -14077,4 +14172,11 @@
+                             memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
 +            char path[600];
@@ -137,12 +202,21 @@
          psx_rewind_set_depth((uint32_t)g_rewind_depth);
 --- a/src/frame_pacing.c
 +++ b/src/frame_pacing.c
-@@ -44,4 +44,20 @@
+@@ -44,4 +44,29 @@
  #define FRAME_PACER_CATCHUP_MAX_PERIODS 12u
 
 +#ifdef __EMSCRIPTEN__
 +#include <emscripten.h>
 +int web_frame_paced;
++// A posted task yields to input, audio and paint without chaining nested
++// zero-timeout timers (clamped to ~4 ms in browsers).
++EM_ASYNC_JS(void, web_post_task, (), {
++    await Module['nextTask']();
++});
++void web_wait(unsigned ms) {
++    if (ms) emscripten_sleep(ms);
++    else web_post_task();
++}
 +void frame_pacer_wait(FramePacer *p, double period_ms) {
 +    const uint64_t freq = SDL_GetPerformanceFrequency();
 +    const uint64_t period = (uint64_t)(freq * period_ms / 1000.0);
@@ -153,16 +227,30 @@
 +    const uint64_t left = p->next_deadline > now ? p->next_deadline - now : 0;
 +    p->next_deadline += period;
 +    web_frame_paced = 1;
-+    emscripten_sleep(freq ? (unsigned)(left * 1000 / freq) : 0);
++    web_wait(freq ? (unsigned)(left * 1000 / freq) : 0);
 +}
 +#else
  void frame_pacer_wait(FramePacer *p, double period_ms) {
      uint64_t freq = SDL_GetPerformanceFrequency();
-@@ -75,3 +91,4 @@
+@@ -75,3 +100,4 @@
      p->next_deadline += period;
  }
 +#endif
  #endif /* FRAME_PACING_PURE_ONLY */
+--- a/src/recomp_audio_drc.h
++++ b/src/recomp_audio_drc.h
+@@ -335,7 +335,9 @@
+             if (phase >= b->cfg.phases) phase = b->cfg.phases - 1;
+             const float *cz = b->coeffs + (size_t)phase * b->cfg.taps;
++            // Wrap once per output frame instead of an i64 remainder per tap.
++            size_t pos = (size_t)((i - b->half + 1) % b->cap);
+             for (int k = 0; k < b->cfg.taps; ++k) {
+-                int64_t m = i - b->half + 1 + k;
+-                const float *sl = b->ring + (m % b->cap) * ch;
++                const float *sl = b->ring + pos * ch;
++                if (++pos == (size_t)b->cap) pos = 0;
+                 float w = cz[k];
+                 s[0] += w * sl[0];
 --- a/src/host_time.c
 +++ b/src/host_time.c
 @@ -10,4 +10,7 @@

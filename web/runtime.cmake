@@ -8,6 +8,8 @@ set(web_sources main.cpp frame_pacing.c host_time.c crash_trace.c
     debug_server.c overlay_capture.c gpu_gl_renderer.c)
 configure_file("${PSXRECOMP_ROOT}/runtime/runtime.cmake"
                "${web_runtime}/runtime.cmake" COPYONLY)
+configure_file("${PSXRECOMP_ROOT}/runtime/src/recomp_audio_drc.h"
+               "${web_runtime}/src/recomp_audio_drc.h" COPYONLY)
 foreach(source IN LISTS web_sources)
   configure_file("${PSXRECOMP_ROOT}/runtime/src/${source}"
                  "${web_runtime}/src/${source}" COPYONLY)
