@@ -5,51 +5,128 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ridge Racer Type 4</title>
 <style>
+:root { color-scheme:dark; --gold:#ffd143; --line:#393b43; --muted:#b9bcc5; --surface:#1b1d22 }
 * { box-sizing:border-box }
 body { margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column;
-  color-scheme:dark; background:#101116; color:#fafafa; font:15px system-ui }
-header,nav,.row { display:flex; align-items:center; gap:8px }
-header { padding:12px 3vw; justify-content:space-between; flex-wrap:wrap }
-strong { font:italic 900 17px system-ui; text-transform:uppercase }
-em { color:#ffcb38 }
-button,input::file-selector-button { font:inherit; font-weight:600; background:#252832;
-  color:white; border:1px solid #424653; border-radius:6px; padding:8px 12px; cursor:pointer }
-button:hover,button:focus-visible,#full,input::file-selector-button,.waiting { background:#ffcb38; color:#151515 }
-main { position:relative; flex:1; min-height:0; display:grid; place-items:center; background:black }
-canvas { position:absolute; width:var(--w,100%) !important; height:var(--h,100%) !important;
-  object-fit:contain; outline:none }
-.picker,dialog { background:#171920; color:white; border:1px solid #383b45;
-  border-radius:14px; padding:22px; width:min(94vw,460px); max-height:90%; overflow:auto }
-.picker { position:relative; z-index:1 }
-input { width:100% }
-dialog::backdrop { background:#000b }
-h2 { margin:16px 0 0 }
+  background:#101115; color:#fafafa; font:15px/1.45 system-ui,sans-serif }
+header,nav,.row,.presets,.setting { display:flex; align-items:center; gap:8px }
+header { padding:14px 3vw; justify-content:space-between; flex-wrap:wrap; border-bottom:1px solid #ffffff13 }
+strong { font:italic 950 18px system-ui; letter-spacing:-.6px; text-transform:uppercase }
+strong::before,.eyebrow::before { content:""; display:inline-block; width:21px; height:.8em; margin-right:10px;
+  background:repeating-linear-gradient(90deg,var(--gold) 0 5px,transparent 5px 8px); transform:skewX(-22deg) }
+em,.eyebrow { color:var(--gold) }
+button,select,.choose { font:inherit; font-size:14px; font-weight:650; border:1px solid var(--line);
+  color:white; background:#24262d; border-radius:8px; padding:9px 14px; cursor:pointer }
+button:hover:not(:disabled),select:hover { border-color:#9296a3; background:#30323a }
 button:disabled { opacity:.45; cursor:default }
-button[aria-pressed=true] { color:#ffcb38; background:#343023 }
-#panel > nav { position:sticky; top:0; background:#171920; padding:4px 0 }
-#slots small { display:block; color:#bdc1ca }
-#panel nav button { padding:7px; font-size:14px }
-#panel { max-height:88dvh }
-p,#notice { color:#c0c5d1 }
-.row { margin:6px 0 }
+:focus-visible,.choose:has(input:focus-visible) { outline:3px solid #fff; outline-offset:3px }
+button[aria-pressed=true],.waiting { color:var(--gold); background:#373025; border-color:#a78730 }
+#full,#done,.choose { background:var(--gold); color:#141416; border-color:transparent }
+#full:hover,#done:hover,.choose:hover { background:#ffe27d }
+nav { justify-content:flex-end; flex-wrap:wrap }
+main { position:relative; flex:1; min-height:0; display:grid; place-items:center; overflow:hidden; background:black }
+canvas { position:absolute; width:var(--w,100%) !important; height:var(--h,100%) !important; object-fit:contain; outline:none }
+#launch { position:absolute; inset:0; background:radial-gradient(ellipse at 68% 55%,#292931,#101115 67%);
+  display:grid; place-items:center; overflow:auto; padding:24px }
+#launch[hidden] { display:none }
+.garage { display:grid; grid-template-columns:1fr 1fr; width:min(100%,900px); overflow:hidden;
+  border-radius:20px; border:1px solid #ffffff24; background:var(--surface); box-shadow:0 25px 90px #0007 }
+.art { position:relative; overflow:hidden; min-height:420px; background:#ffcc36; color:#17181c }
+.art svg { position:absolute; width:100%; height:100%; inset:0 }
+.art b { position:absolute; top:7%; left:7%; font:italic 1000 clamp(68px,9vw,114px)/1 system-ui; letter-spacing:-.09em }
+.art span { position:absolute; bottom:6%; left:8%; font:700 12px monospace; letter-spacing:2px; color:var(--gold) }
+#pickArea { padding:clamp(24px,4vw,50px); align-self:center }
+.eyebrow { font:700 12px monospace; letter-spacing:1.8px; text-transform:uppercase }
+h1,h2 { line-height:1.1; letter-spacing:-.045em; margin:18px 0 12px }
+h1 { font-size:clamp(32px,4vw,46px) }
+p,#notice,small { color:var(--muted) }
+.choose { position:relative; display:flex; align-items:center; justify-content:space-between; font-size:16px; padding:15px 18px; margin:24px 0 12px }
+.choose::after { content:"+"; font-size:19px }
+.choose input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
+.choose:has(input:disabled) { opacity:.6 }
+#pickArea [role=status] { overflow-wrap:anywhere; margin-top:10px; color:var(--gold); font-size:14px }
+.garage.drag { outline:3px dashed var(--gold); outline-offset:5px }
+dialog { color:white; background:var(--surface); border:1px solid #ffffff29; border-radius:16px;
+  padding:0 22px 22px; width:min(94vw,520px); max-height:88dvh; overscroll-behavior:contain;
+  box-shadow:0 18px 60px #0009 }
+dialog::backdrop { background:#05060ad9 }
+#panel > nav { position:sticky; top:0; background:var(--surface); z-index:2; padding:18px 0 12px; border-bottom:1px solid var(--line) }
+#panel nav button { padding:8px 10px; font-size:14px }
+#done { margin-left:auto }
+#panel p { font-size:14px; margin:12px 0 }
+.row,.setting,#videoPage label { padding:9px 0; border-bottom:1px solid #ffffff12 }
 .row span { flex:1 }
-.row button { width:26%; padding:6px 2px; overflow-wrap:anywhere }
-nav { justify-content:flex-end }
-#meter { position:absolute; top:8px; right:8px; z-index:1; font:600 13px/1.6 monospace;
-  white-space:pre-line; text-align:right; background:#101116df; color:#ffda74;
-  border:1px solid #ffffff35; padding:4px 9px; font-variant-numeric:tabular-nums }
-#meter:focus-visible { outline:2px solid white }
-nav { flex-wrap:wrap }
-#videoPage label { display:flex; align-items:center; gap:10px; margin:16px 0 }
-#videoPage input { width:18px; height:18px; accent-color:#ffcb38 }
-#videoPage select { margin-left:auto; padding:7px; background:#252832; color:white; border-radius:6px }
-#videoNote { color:#ffda74 }
+.row button { width:25%; padding:7px 2px; overflow-wrap:anywhere }
+#slots small,.setting small { display:block; font-size:12px }
+#slots .row:has(button:not(:disabled) + button:not(:disabled)) span { color:var(--gold) }
+#keyPage nav { margin-top:14px }
+#videoPage label { display:flex; align-items:center; gap:12px; cursor:pointer }
+#videoPage input { width:18px; height:18px; flex:none; margin:0; accent-color:var(--gold) }
+#videoPage select { margin-left:auto; min-width:0 }
+#videoPage input[type=range] { flex:1; width:80px }
+#videoNote { color:var(--gold); font-size:13px }
+.presets { margin:16px 0 8px }
+.presets button { flex:1; padding:10px 2px; font-size:13px }
+#meter,#quick { position:absolute; top:12px; z-index:1; background:#101116e8;
+  border:1px solid #ffffff30; padding:6px 10px }
+#meter { right:12px; max-width:calc(100% - 24px); font:600 12px/1.65 monospace; white-space:pre-line;
+  text-align:right; color:var(--gold); font-variant-numeric:tabular-nums }
+#quick { left:12px; display:none }
+main:fullscreen #quick { display:block }
+@media(max-width:740px) {
+  header { justify-content:center; padding:9px; gap:8px }
+  nav { gap:5px; justify-content:center }
+  button,#panel nav button { padding:8px; font-size:12px }
+  #panel { padding:0 12px 16px }
+  #panel > nav { padding-top:12px }
+  .garage { grid-template-columns:1fr; max-width:440px }
+  .art { min-height:128px }
+  .art span { display:none }
+  #launch { padding:14px }
+  #pickArea { padding:22px }
+  .presets button { font-size:12px }
+  #meter { font-size:11px }
+}
+@media(max-height:520px) {
+  .art { display:none }
+  .garage { display:block; max-width:500px }
+  #pickArea { padding:16px }
+  #launch { padding:10px }
+  h1 { margin:6px 0; font-size:26px }
+  .choose { margin:12px 0; padding:10px }
+}
 </style>
 </head>
 <body>
 <header><strong>Ridge Racer <em>Type 4</em></strong>
 <nav><button id="states" title="F2">Save states</button><button id="controls">Controls</button><button id="graphics">Graphics</button><button id="full" title="F11">Fullscreen</button></nav></header>
 <main id="stage"><canvas id="canvas" tabindex="0" width="640" height="480"></canvas>
+<div id="launch">
+  <div class="garage">
+    <div class="art" aria-hidden="true">
+      <svg viewBox="0 0 440 440" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#ffdf51"/><stop offset="1" stop-color="#ff752f"/></linearGradient>
+          <pattern id="stripes" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="skewX(-32)"><rect width="5" height="16" fill="#fff" opacity=".21"/></pattern>
+        </defs>
+        <path fill="url(#sky)" d="M0 0h440v440H0z"/>
+        <circle cx="330" cy="156" r="88" fill="#fff3a9"/>
+        <path fill="url(#stripes)" d="M250 0h190v190H130z"/>
+        <path fill="#d68136" d="M0 209l84-49 38 18 54-33 41 24 44-13 83 52 96-58v180H0z"/>
+        <path fill="#3c3540" d="M0 227l59-29 28 8 37-21 65 17 56-22 63 26 74-25 58 14v245H0z"/>
+        <path fill="#19191e" d="M0 248l440-24v216H0z"/>
+        <path d="M440 426C64 310 12 300 235 252S338 211 226 212" fill="none" stroke="#ffcb38" stroke-width="48"/>
+        <path d="M500 433C95 310 28 298 245 251S344 210 212 212" fill="none" stroke="#19191e" stroke-width="40"/>
+        <path d="M491 424C116 310 38 299 250 252S355 209 233 212" fill="none" stroke="#fff0cb" stroke-width="4" stroke-dasharray="34 14"/>
+        <path d="M0 291l112-19L0 310zm440-23l-166-4 166 21z" fill="#f35836"/>
+      </svg>
+      <b>R4</b><span>RIDGE RACER &nbsp; / &nbsp; TYPE 4</span>
+    </div>
+    <div id="pickArea" role="region" aria-label="Disc selection"><div class="eyebrow">Preparing runtime</div><h1>Starting up…</h1><p id="boot" role="status">Loading the browser build.</p></div>
+  </div>
+</div>
+<button id="quick" title="Menu (F2)">Menu</button>
+
 <button id="meter" hidden aria-expanded="false" title="Toggle audio and speed details"></button></main>
 <dialog id="panel" aria-labelledby="title">
 <nav><button id="stateTab">Save states</button><button id="keyTab">Controls</button><button id="videoTab">Graphics</button><button id="done">Done</button></nav>
@@ -60,17 +137,26 @@ nav { flex-wrap:wrap }
 <p>F2 opens this menu during play. Loading replaces current progress. Browser saves belong to this site and device.</p>
 </section>
 <section id="videoPage" hidden>
+<div class="presets" aria-label="Graphics presets">
+<button id="performance">Performance</button><button id="classic">Pixel sharp</button><button id="quality">High detail</button>
+</div>
 <label>Internal resolution<select id="scale">
-<option value="1">1× · Performance</option><option value="2">2× · Higher detail</option>
+<option value="1">1× · Native</option><option value="2">2× · Higher detail</option>
 </select></label>
-<p>2× renders four times as many pixels in 3D scenes. Recorded movies keep their original detail.</p>
+<p>2× draws four times as many pixels. Movies keep their original detail.</p>
 <p id="videoNote" role="status"></p>
 <label><input id="linear" type="checkbox" checked> Smooth scaling to fit the screen</label>
 <label><input id="textures" type="checkbox"> Bilinear texture filtering</label>
 <label><input id="allFrames" type="checkbox"> Present every frame · target 59.94 Hz</label>
 <label><input id="blend" type="checkbox"> Blend repeated frames for smoother motion</label>
 <p>Filters apply during play. Presenting every frame disables adaptive skipping. Blending can leave trails and needs spare processing time.</p>
-<button id="performance">Restore performance defaults</button>
+<h2>Display &amp; audio</h2>
+<label>Brightness<input id="brightness" type="range" min="75" max="125" step="5" value="100"><output id="light">100%</output></label>
+<label>Color<select id="color"><option value="standard">Original</option><option value="vivid">Vivid</option><option value="soft">Soft</option></select></label>
+<label><input type="checkbox" id="showMeter" checked> Show FPS and speed</label>
+<label><input type="checkbox" id="adaptiveAudio"> Slow audio when the queue runs low</label>
+<p>This can reduce gaps at low game speeds. Pitch drops until the queue recovers.</p>
+<button id="restoreVideo">Reset all settings on this page</button>
 </section>
 <section id="keyPage">
 <p id="notice" role="status">Choose a key, then press its replacement. Esc cancels.</p>
@@ -78,7 +164,13 @@ nav { flex-wrap:wrap }
 <nav><button id="reset">Restore defaults</button></nav></section>
 </dialog>
 <script>
-var Module = {canvas: document.getElementById('canvas')};
+var Module = {
+  canvas: document.getElementById('canvas'),
+  onAbort() {
+    document.getElementById('launch').hidden = false;
+    document.getElementById('pickArea').textContent = 'The game stopped. Reload the page and try again at 1× resolution.';
+  }
+};
 (() => {
   // Each message resumes exactly one suspended frame, even if a second
   // caller queues work before the browser delivers the first message.
@@ -153,7 +245,7 @@ var Module = {canvas: document.getElementById('canvas')};
                  '\nSkipped presents ' + skipped +
                  '\nInterpreted ' + Math.round(interpreted) + ' insns/frame';
     }
-    meter.hidden = false;
+    meter.hidden = !document.getElementById('showMeter').checked;
     updateMeter();
     return Number(adjustPresentation(speed, work, draw, wait, skipped));
   };

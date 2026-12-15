@@ -106,3 +106,29 @@ When the browser hides the game tab, the runtime pauses at a frame boundary
 and pauses SDL audio. Returning resumes the game and starts a fresh timing
 sample. Visible windows can still run simultaneously. Close other copies
 when measuring performance.
+
+Drop one CUE and all of its BIN tracks onto the launch card or use **Choose
+files**. The picker matches filenames without regard to case and stages them
+with the spelling used in the CUE.
+
+**Performance** selects 1× with smooth scaling. **Pixel sharp** selects 1×
+with nearest-neighbour scaling. **High detail** selects 2× with texture
+filtering. These presets leave brightness, color, the FPS meter and audio
+preferences alone. **Reset all settings on this page** restores those too.
+
+Enable **Slow audio when the queue runs low** to trade pitch for fewer gaps
+when simulation falls behind. Playback returns to normal as the buffer fills.
+This setting is off by default. It cannot recover lost simulation time or
+cover a long stall in the browser's audio callback.
+
+## Local checks
+
+With Python Playwright and Chromium installed, run the browser tests from
+the repository root. The tests simulate the runtime and use synthetic files.
+After configuring the web build, use a native C compiler for the audio test.
+
+```sh
+python3 web/test-panel.py
+cc -O3 -Ibuild/web/web-runtime/src web/test-audio.c -lm -o build/web/test-audio
+build/web/test-audio
+```

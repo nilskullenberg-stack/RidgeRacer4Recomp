@@ -19,6 +19,50 @@ def start_runtime(page):
     assert page.locator("#slots .row").count() == 12
 
 
+def check_picker(page):
+    page.set_viewport_size({"width": 375, "height": 720})
+    page.evaluate("""() => {
+        window.written = [];
+        window.FS = {mkdirTree() {}, readdir: () => ['.', '..'],
+                     writeFile: path => written.push(path)};
+        window.selected = pickDisc(false);
+    }""")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.locator('#pickArea input').set_input_files([
+        {"name": "missing.cue", "mimeType": "text/plain", "buffer": b'FILE "other.bin" BINARY'},
+        {"name": "track.bin", "mimeType": "application/octet-stream", "buffer": b'123'},
+    ])
+    page.wait_for_function("document.querySelector('#pickArea input').disabled === false")
+    assert "every BIN" in page.inner_text("#pickArea")
+    page.evaluate("""() => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File(['FILE "Track.BIN" BINARY'], 'game.CUE'));
+        dataTransfer.items.add(new File(['123'], 'track.bin'));
+        document.querySelector('.garage').dispatchEvent(new DragEvent('drop', {dataTransfer}));
+    }""")
+    page.wait_for_selector("#launch", state="hidden", timeout=3000)
+    assert page.evaluate("window.selected") == "/disc/game.CUE"
+    assert page.evaluate("window.written") == ["/disc/game.CUE", "/disc/Track.BIN"]
+    page.click("#graphics")
+    assert page.evaluate("document.querySelector('#panel').scrollWidth <= document.querySelector('#panel').clientWidth")
+    page.click("#quality")
+    page.check("#adaptiveAudio")
+    page.uncheck("#showMeter")
+    page.locator("#brightness").fill("110")
+    page.reload()
+    assert page.evaluate("Module.videoFlags === 3 && Module.adaptiveAudio")
+    assert "110%" in page.evaluate("Module.canvas.style.filter")
+    page.evaluate("Module.reportFrame(59.94, 1, 150, 0, 0, 46)")
+    assert page.locator("#meter").is_hidden()
+    page.click("#graphics")
+    page.click("#classic")
+    assert page.evaluate("Module.videoFlags === 0")
+    page.click("#restoreVideo")
+    assert page.evaluate("!Module.adaptiveAudio && Module.canvas.style.filter === 'none'")
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.reload()
+
+
 def check_panel(page):
     web = Path(__file__).parent
     script = (web / "disc-picker.js").read_text(encoding="utf-8")
@@ -27,6 +71,7 @@ def check_panel(page):
     page.route("http://localhost/**", lambda route: route.fulfill(
         body=html, content_type="text/html"))
     page.goto("http://localhost/")
+    check_picker(page)
     page.evaluate("""() => {
         Object.defineProperty(document, 'hidden', {value:true, configurable:true});
         window.resumed = false;
@@ -106,6 +151,8 @@ def check_panel(page):
 
     page.click("#keyTab")
     page.locator("#bindings .row").filter(has_text="Cross").locator("button").first.click()
+    page.keyboard.press("F2")
+    assert page.locator("#panel").is_visible()
     page.keyboard.press("j")
     page.keyboard.press("F2")
     assert not page.locator("#panel").is_visible()
