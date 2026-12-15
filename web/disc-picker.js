@@ -1,25 +1,34 @@
 // Called from EM_ASYNC_JS. Keep the files local and preserve CUE-relative names.
 function pickDisc(retry) {
   return new Promise(resolve => {
-    const overlay = document.createElement('div');
-    overlay.className = 'picker';
-    const label = document.createElement('label');
-    label.textContent = 'Select one CUE file and all its BIN tracks together.';
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.bin,.cue';
-    input.multiple = true;
-    input.style.cssText = 'display:block;margin:20px 0;font:inherit';
-    const status = document.createElement('div');
-    status.setAttribute('role', 'status');
-    status.textContent = retry ? 'Unable to open that disc. Please try again.' : '';
-    label.append(input);
-    overlay.append(label, status);
-    document.getElementById('stage').append(overlay);
-    input.focus();
-
-    input.onchange = async () => {
-      const files = Array.from(input.files);
+    const launch = document.getElementById('launch');
+    const area = document.getElementById('pickArea');
+    const garage = launch.querySelector('.garage');
+    launch.hidden = false;
+    area.className = 'picker';
+    area.innerHTML = `
+      <div class="eyebrow">Disc selection</div>
+      <h1>Load your disc</h1>
+      <p>Choose the CUE and all its BIN tracks together, or drop them here.</p>
+      <label class="choose">Choose files<input type="file" accept=".bin,.cue" multiple></label>
+      <small>Files stay on this device.</small>
+      <div role="status"></div>`;
+    const input = area.querySelector('input');
+    const status = area.querySelector('[role=status]');
+    if (retry) status.textContent = 'Unable to open that disc. Check the files and try again.';
+    garage.ondragover = event => {
+      event.preventDefault();
+      if (!input.disabled) garage.classList.add('drag');
+    };
+    garage.ondragleave = () => garage.classList.remove('drag');
+    garage.ondrop = event => {
+      event.preventDefault();
+      garage.classList.remove('drag');
+      readDisc(Array.from(event.dataTransfer.files));
+    };
+    input.onchange = () => readDisc(Array.from(input.files));
+    async function readDisc(files) {
+      if (input.disabled || !files.length) return;
       const cues = files.filter(f => /\.cue$/i.test(f.name));
       const bins = files.filter(f => /\.bin$/i.test(f.name));
       input.value = '';
@@ -31,12 +40,33 @@ function pickDisc(retry) {
       }
       input.disabled = true;
       try {
+        if (cues[0].size > 1024 * 1024) throw new Error('The CUE is too large. Select the small text file.');
         const cue = await cues[0].text();
         const tracks = Array.from(cue.matchAll(/^\s*FILE\s+(?:"([^"]+)"|(\S+))/gim),
                                   m => m[1] || m[2]);
         if (!tracks.length || tracks.some(name =>
             !bins.some(f => f.name.toLowerCase() === name.toLowerCase()))) {
           throw new Error('Select every BIN named in the CUE.');
+        }
+        // MEMFS is case-sensitive even when the source computer is not.
+        // Use the spelling in the CUE, and reject path components.
+        const names = new Map();
+        for (const name of tracks) {
+          const key = name.toLowerCase();
+          if (/[\/]/.test(name) || (names.has(key) && names.get(key) !== name))
+            throw new Error('Use consistent BIN names without directories in the CUE.');
+          names.set(key, name);
+        }
+        if (names.size !== bins.length) throw new Error('Choose only the tracks listed in this CUE.');
+        // Check the standard US layout before allocating a disc-sized buffer.
+        if (bins.length === 1 && /^\s*TRACK\s+0?1\s+MODE2\/2352\s*$/im.test(cue) &&
+            /^\s*INDEX\s+01\s+00:00:00\s*$/im.test(cue)) {
+          const track = bins[0];
+          if (track.size !== 621421920)
+            throw new Error('Expected a 621,421,920-byte US BIN. Check that the copy finished.');
+          const offset = 16 * 2352 + 25;
+          if (await track.slice(offset, offset + 5).text() !== 'CD001')
+            throw new Error('Cannot read the disc header. Check your US BIN and CUE.');
         }
         FS.mkdirTree('/disc');
         for (const name of FS.readdir('/disc')) {
@@ -45,16 +75,19 @@ function pickDisc(retry) {
         for (const file of files) {
           status.textContent = 'Loading ' + file.name;
           const bytes = new Uint8Array(await file.arrayBuffer());
-          FS.writeFile('/disc/' + file.name, bytes, {canOwn: true});
+          FS.writeFile('/disc/' + (names.get(file.name.toLowerCase()) || file.name), bytes, {canOwn: true});
         }
-        overlay.remove();
-        Module.canvas.focus();
+        garage.ondragover = garage.ondragleave = garage.ondrop = null;
+        area.className = '';
+        area.replaceChildren();
+        launch.hidden = true;
+        if (!document.getElementById('panel').open) Module.canvas.focus();
         resolve('/disc/' + cues[0].name);
       } catch (error) {
         status.textContent = error.message || 'Unable to read the files. Please try again.';
         input.disabled = false;
       }
-    };
+    }
   });
 }
 
@@ -101,6 +134,7 @@ function pickDisc(retry) {
     buttons.forEach((button, i) => {
       button.textContent = pending === i ? 'Press key…' : keys[i].replace(/^(Key|Digit)/, '');
       button.classList.toggle('waiting', pending === i);
+      button.setAttribute('aria-label', slots[i][0] + ' · ' + button.textContent);
     });
     notice.textContent = pending < 0 ? hint : 'Press a key to bind. Assigned keys swap places.';
   }
@@ -127,22 +161,84 @@ function pickDisc(retry) {
   }
   byId('reset').onclick = () => { keys = defaults.slice(); save(); };
   byId('done').onclick = () => panel.close();
-  function showPage(states) {
+  const videoKey = 'r4.graphics.v1';
+  const scale = byId('scale');
+  const filters = ['linear', 'textures', 'blend', 'allFrames'].map(byId);
+  const brightness = byId('brightness');
+  const color = byId('color');
+  const showMeter = byId('showMeter');
+  const adaptiveAudio = byId('adaptiveAudio');
+  const presets = {performance: [1, 1], classic: [1, 0], quality: [2, 3]};
+  let runningScale;
+  function setVideo(value) {
+    scale.value = value.scale === 2 ? '2' : '1';
+    brightness.value = Number.isFinite(value.brightness) ? value.brightness : 100;
+    color.value = ['soft', 'vivid'].includes(value.color) ? value.color : 'standard';
+    showMeter.checked = value.showMeter !== false;
+    adaptiveAudio.checked = value.adaptiveAudio === true;
+    const bits = Number.isInteger(value.flags) ? value.flags : 1;
+    filters.forEach((el, i) => { el.checked = !!(bits & (1 << i)); });
+  }
+  function updateVideo() {
+    Module['videoFlags'] = filters.reduce((bits, el, i) => bits | (Number(el.checked) << i), 0);
+    canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
+    const light = Number(brightness.value);
+    byId('light').textContent = light + '%';
+    const tone = {standard: '', vivid: 'contrast(1.08) saturate(1.2)', soft: 'contrast(.94) saturate(.85)'};
+    canvas.style.filter = [light === 100 ? '' : 'brightness(' + light + '%)', tone[color.value]].join(' ').trim() || 'none';
+    byId('meter').hidden = !showMeter.checked || !byId('meter').textContent;
+    Module['adaptiveAudio'] = adaptiveAudio.checked;
+    for (const [id, [size, flags]] of Object.entries(presets)) {
+      byId(id).setAttribute('aria-pressed', Number(scale.value) === size && Module['videoFlags'] === flags);
+    }
+    let note = runningScale && runningScale !== Number(scale.value)
+      ? 'Save progress, reload and select the disc to change resolution.'
+      : runningScale ? 'Active resolution · ' + runningScale + '×' : 'Resolution is set when the game starts.';
+    try {
+      localStorage.setItem(videoKey, JSON.stringify({
+        scale: Number(scale.value), flags: Module['videoFlags'], brightness: light,
+        color: color.value, showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked
+      }));
+    } catch { note += ' Browser storage unavailable.'; }
+    byId('videoNote').textContent = note;
+  }
+  try { setVideo(JSON.parse(localStorage.getItem(videoKey)) || {}); }
+  catch { setVideo({}); }
+  for (const control of [scale, color, showMeter, adaptiveAudio, ...filters]) control.onchange = updateVideo;
+  brightness.oninput = updateVideo;
+  for (const [id, [size, flags]] of Object.entries(presets)) {
+    byId(id).onclick = () => {
+      scale.value = String(size);
+      filters.forEach((el, i) => { el.checked = !!(flags & (1 << i)); });
+      updateVideo();
+    };
+  }
+  byId('restoreVideo').onclick = () => { setVideo({}); updateVideo(); };
+  Module['videoScale'] = () => {
+    runningScale = Number(scale.value);
+    updateVideo();
+    return runningScale;
+  };
+  updateVideo();
+
+  function showPage(page) {
     pending = -1;
-    byId('keyPage').hidden = states;
-    byId('statePage').hidden = !states;
-    byId('title').textContent = states ? 'Save states' : 'Controls';
-    byId('stateTab').setAttribute('aria-pressed', states);
-    byId('keyTab').setAttribute('aria-pressed', !states);
-    if (!states) render();
+    for (const name of ['state', 'key', 'video']) {
+      byId(name + 'Page').hidden = page !== name;
+      byId(name + 'Tab').setAttribute('aria-pressed', page === name);
+    }
+    byId('title').textContent = byId(page + 'Tab').textContent;
+    if (page === 'key') render();
     panel.scrollTop = 0;
     if (!panel.open) {
       release();
       panel.showModal();
     }
   }
-  byId('states').onclick = byId('stateTab').onclick = () => showPage(true);
-  byId('controls').onclick = byId('keyTab').onclick = () => showPage(false);
+  byId('quick').onclick = () => showPage('video');
+  byId('states').onclick = byId('stateTab').onclick = () => showPage('state');
+  byId('controls').onclick = byId('keyTab').onclick = () => showPage('key');
+  byId('graphics').onclick = byId('videoTab').onclick = () => showPage('video');
 
   // Keep only timestamps in the menu. Fetch a snapshot on demand, and commit
   // its bytes and timestamp together so a failed overwrite retains the old save.
@@ -248,7 +344,10 @@ function pickDisc(retry) {
       } catch { failed(); }
     }
   };
-  panel.onclose = () => canvas.focus();
+  panel.onclose = () => {
+    pending = -1;
+    (document.querySelector('.picker input') || canvas).focus();
+  };
 
   async function fullscreen() {
     try {
@@ -289,7 +388,7 @@ function pickDisc(retry) {
     if (code === 'F2' && (!panel.open || pending < 0)) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (down && !repeat) panel.open ? panel.close() : showPage(true);
+      if (down && !repeat) panel.open ? panel.close() : showPage('state');
       return;
     }
     if (panel.open) {
@@ -311,7 +410,7 @@ function pickDisc(retry) {
       if (down && !repeat) fullscreen();
       return;
     }
-    if (!held.has(code) && (document.querySelector('.picker') ||
+    if (!held.has(code) && (byId('pickArea').classList.contains('picker') ||
         event.target.closest?.('button,input') || event.ctrlKey || event.metaKey || event.altKey)) return;
     const action = slots[keys.indexOf(code)];
     if (!action && !targets.has(code)) return;

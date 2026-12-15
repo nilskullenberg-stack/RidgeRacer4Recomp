@@ -27,12 +27,14 @@
 +#endif
  #if defined(PSX_SDL3)
  /*
-@@ -987,2 +991,5 @@
+@@ -986,4 +990,7 @@
+ static void savestate_input_guard_arm(void);
  extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) {
 +    EM_ASM({
 +        Module['states'].complete($0, $1, $2);
 +    }, is_load, slot, ok);
      char buf[64];
+     const int disp = slot + 1;
 @@ -1750,7 +1757,13 @@
   * teardown resets them and macOS otherwise supplies a legacy 2.1 context. */
  static void configure_core_gl_context_attributes() {
@@ -47,7 +49,20 @@
 +#endif
      SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
      SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-@@ -2601,4 +2614,11 @@
+@@ -2091,7 +2104,12 @@
+ }
+
++static double web_last_pull, web_max_pull_gap;
+ static void sdl_drc_callback(void* /*user*/, Uint8* stream, int len) {
+     if (!s_drc_ready) { std::memset(stream, 0, (size_t)len); return; }
+     int frames = len / (int)(2 * sizeof(int16_t)); /* stereo S16 */
++    const double now = emscripten_get_now();
++    if (web_last_pull && now - web_last_pull > web_max_pull_gap)
++        web_max_pull_gap = now - web_last_pull;
++    web_last_pull = now;
+     rab_pull(&s_drc, reinterpret_cast<int16_t*>(stream), frames);
+     /* T3 tap in bridge mode: the exact device-rate bytes the host consumes.
+@@ -2601,4 +2619,11 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -59,7 +74,7 @@
 +
  static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::path& config_disc,
                                                        const char* disc_override,
-@@ -2634,4 +2654,14 @@
+@@ -2634,4 +2659,14 @@
      }
 
 +#ifdef __EMSCRIPTEN__
@@ -74,17 +89,142 @@
 +#else
      launcher_info((s_picker_game_name + " — game disc image needed").c_str(),
          "Step 2 of 2 — game disc image\n\n"
-@@ -2659,4 +2689,5 @@
+@@ -2659,4 +2694,5 @@
          }
      }
 +#endif
  }
 
-@@ -7529,5 +7560,24 @@
+@@ -5301,5 +5337,29 @@
+ static void netplay_hold_last_present_tick(void);
+
++extern "C" void web_scanout15(const GpuDisplayInfo*, uint32_t*, uint32_t, uint32_t);
++extern "C" double web_wait_ms, web_decode_ms;
++static bool web_every_frame;
++static void web_apply_filters(int settings) {
++    web_every_frame = (settings & 8) != 0;
++    s_drc.elastic = (settings & 16) != 0;
++    settings &= 15;
++    static int previous = -1;
++    if (previous == settings) return;
++    previous = settings;
++    g_video_aa = (settings & 1) != 0;
++    g_video_texfilter = (settings >> 1) & 1;
++    gr_set_texture_filter(g_video_texfilter);
++    psx_smooth_60fps_set((settings >> 2) & 1);
++    smooth_60_reset();
++}
++static unsigned web_presents, web_skipped;
++static double web_draw_ms;
++static bool web_reduce_presents;
++struct WebDrawScope {
++    double start = emscripten_get_now();
++    ~WebDrawScope() { web_draw_ms += emscripten_get_now() - start; }
++};
+ static void netplay_note_present(void) {
++    ++web_presents;
+     uint64_t now;
+     uint32_t gap;
+@@ -7063,4 +7123,5 @@
+     }
+
++    WebDrawScope draw_scope;
+     /* ---- Display from our VRAM ---- */
+     probe_reached = 1;
+@@ -7109,4 +7170,16 @@
+             return ep;
+         }
++        // Under sustained display pressure omit at most one out of three
++        // software uploads. All input, simulation, pacing and SPU work runs.
++        static unsigned skip_phase;
++        if (web_reduce_presents && !s_force_present_after_load &&
++            !s_disabled_frame_presented && !g_gl_active && !g_vk_active &&
++            !di.depth24 && !psx_netplay_active()) {
++            if (++skip_phase == 3) {
++                skip_phase = 0;
++                ++web_skipped;
++                return ep;
++            }
++        } else skip_phase = 0;
+         s_disabled_frame_presented = false;
+         s_force_present_after_load = false;
+@@ -7281,9 +7354,5 @@
+                 depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
+             } else {
+-                for (uint32_t y = 0; y < h; y++) {
+-                    for (uint32_t x = 0; x < present_w; x++) {
+-                        sdl_pixel_buf[y * present_w + x] = gpu_display_pixel_argb(&di, x, y);
+-                    }
+-                }
++                web_scanout15(&di, sdl_pixel_buf, present_w, h);
+             }
+         }
+@@ -7529,5 +7598,103 @@
  }
 
 +#ifdef __EMSCRIPTEN__
 +extern "C" int web_frame_paced;
++extern "C" void web_wait(unsigned ms);
++
++EM_ASYNC_JS(void, web_wait_for_visibility, (), {
++    await Module['whenVisible']();
++});
++
++static void web_report_frame(bool resumed) {
++    const double now = emscripten_get_now();
++    static double start;
++    static uint64_t last_interpreted;
++    static unsigned frames;
++    static uint64_t last_missing, last_dropped;
++    if (!start || resumed) {
++        start = now;
++        frames = web_skipped = 0;
++        web_max_pull_gap = 0;
++        if (s_drc_ready) {
++            rab_stats st;
++            rab_get_stats(&s_drc, &st);
++            last_missing = st.underrun_events;
++            last_dropped = st.overflow_drops;
++        }
++        last_interpreted = g_dirty_ram_insns_run;
++        web_decode_ms = web_wait_ms = web_draw_ms = 0;
++        web_presents = 0;
++        return;
++    }
++    ++frames;
++    const double elapsed = now - start;
++    if (elapsed < 1000.0) return;
++    // SDL2's single-threaded browser callback cannot race this snapshot.
++    double fill = -1, missing = 0, dropped = 0;
++    if (s_drc_ready && g_audio_host_rate > 0) {
++        rab_stats st;
++        rab_get_stats(&s_drc, &st);
++        fill = rab_fill_ms(&s_drc);
++        // The bridge increments underrun_events once per missing output frame.
++        if (st.underrun_events >= last_missing)
++            missing = (st.underrun_events - last_missing) * 1000.0 / g_audio_host_rate;
++        if (st.overflow_drops >= last_dropped)
++            dropped = (st.overflow_drops - last_dropped) * 1000.0 / s_drc.cfg.source_rate;
++        last_missing = st.underrun_events;
++        last_dropped = st.overflow_drops;
++    }
++    const double speed = frames * g_guest_frame_period_ms / elapsed;
++    const double draw = web_draw_ms / frames;
++    const double wait = web_wait_ms / frames;
++    const double work = elapsed / frames - draw - wait;
++    const double interpreted = g_dirty_ram_insns_run >= last_interpreted
++        ? double(g_dirty_ram_insns_run - last_interpreted) / frames : 0;
++    last_interpreted = g_dirty_ram_insns_run;
++    web_reduce_presents = EM_ASM_INT({
++        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
++    }, web_presents * 1000.0 / elapsed, speed, fill, missing, dropped,
++       web_max_pull_gap, work, draw, wait, web_skipped, interpreted, web_decode_ms / frames, g_video_scale);
++    web_skipped = 0;
++    web_decode_ms = web_draw_ms = web_wait_ms = 0;
++    web_max_pull_gap = 0;
++    web_presents = frames = 0;
++    start = now;
++}
 +static void web_present_frame(void);
  static void sdl_vblank_present(void) {
 +    // Queue at a frame boundary, never re-enter Wasm during an Asyncify wait.
@@ -94,10 +234,28 @@
 +        if (!savestate_submit_slot(slot, request > 0))
 +            psx_frontend_on_savestate_notify(request < 0, slot, 0);
 +    }
++    web_apply_filters(EM_ASM_INT({
++        return Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0);
++    }));
++    if (web_every_frame) web_reduce_presents = false;
 +    web_frame_paced = 0;
 +    web_present_frame();
 +    // Turbo, skipped presents and early returns can all bypass the pacer.
-+    if (!web_frame_paced) emscripten_sleep(0);
++    if (!web_frame_paced) web_wait(0);
++    // Pause on the runtime stack, never by re-entering suspended Wasm
++    // from a visibilitychange handler. Do not replay time spent hidden.
++    const bool hidden = EM_ASM_INT({ return document.hidden ? 1 : 0; });
++    if (hidden) {
++        const bool playing = sdl_audio_device &&
++            SDL_GetAudioDeviceStatus(sdl_audio_device) == SDL_AUDIO_PLAYING;
++        if (playing) SDL_PauseAudioDevice(sdl_audio_device, 1);
++        web_wait_for_visibility();
++        s_frame_pacer = FramePacer{ 0 };
++        web_last_pull = 0;
++        web_reduce_presents = false;
++        if (playing) SDL_PauseAudioDevice(sdl_audio_device, 0);
++    }
++    web_report_frame(hidden);
 +}
 +static void web_present_frame(void) {
 +#else
@@ -105,26 +263,58 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -12183,4 +12233,5 @@
+@@ -12182,4 +12349,5 @@
+     };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-             try {
-@@ -12191,4 +12242,5 @@
+@@ -12191,4 +12359,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13605,5 +13657,5 @@
+@@ -13256,4 +13425,6 @@
+      * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
+      * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
++    // Allocate the matching render targets once, after disc selection.
++    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
+     if (g_video_scale < 1) g_video_scale = 1;
+     if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
+@@ -13283,5 +13454,5 @@
+     const int requested_scale = g_video_scale;
+     g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
+-    gr_set_texture_filter(g_video_texfilter);
++    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
+     /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
+      * with both off every setter below leaves the tracking caches disabled and
+@@ -13605,5 +13776,5 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -14078,3 +14130,10 @@
+@@ -13617,4 +13788,7 @@
+                 cfg.source_rate = 44100.0;            /* SPU render rate */
+                 cfg.host_rate   = (double)have.freq;  /* actual device rate */
++                // Recover from short production stalls before the queue empties.
++                cfg.max_correction = 0.015;
++                cfg.slew_pp_per_s = 3.0;
+                 if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
+             }
+@@ -13650,4 +13824,8 @@
+      * widescreen hack); the present path letterboxes to the same aspect, so
+      * the image scales to fill the larger window with no further distortion. */
++    // Let the browser scale to the viewport instead of asking SDL to
++    // composite a full desktop-sized buffer for every low-resolution frame.
++    g_video_win_w = 640 * g_video_scale;
++    g_video_win_w_explicit = true;
+     int game_w = g_video_win_w, game_h = 0;
+     clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
+@@ -14077,4 +14255,11 @@
+                             memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
 +            char path[600];
@@ -135,14 +325,132 @@
 +        EM_ASM({ Module['states'].ready($0); }, psx_hle_scheduler_enabled());
          psx_rewind_set_enabled(g_rewind_enabled);
          psx_rewind_set_depth((uint32_t)g_rewind_depth);
+--- a/src/gpu.c
++++ b/src/gpu.c
+@@ -3149,4 +3149,30 @@
+     gpu_display_pixel_rgb(di, x, y, &r, &g, &b);
+     return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
++}
++
++/* Plain 15-bit scanout. Split at VRAM wraps so the common inner loop
++ * reads contiguous words and the Wasm compiler can vectorize it. */
++void web_scanout15(const GpuDisplayInfo *di, uint32_t *out, uint32_t width, uint32_t height) {
++    screen_lut_ensure();
++    for (uint32_t y = 0; y < height; ++y) {
++        if (s_screen_lut) {
++            for (uint32_t x = 0; x < width; ++x)
++                *out++ = gpu_display_pixel_argb(di, x, y);
++            continue;
++        }
++        const uint16_t *row = vram + ((di->display_y + y) & 511u) * 1024u;
++        uint32_t offset = di->display_x & 1023u;
++        for (uint32_t left = width; left; offset = 0) {
++            uint32_t n = 1024u - offset;
++            if (n > left) n = left;
++            for (uint32_t x = 0; x < n; ++x) {
++                uint32_t c = row[offset + x];
++                out[x] = 0xff000000u | ((c & 31u) << 19) |
++                         ((c & 992u) << 6) | ((c & 31744u) >> 7);
++            }
++            out += n;
++            left -= n;
++        }
++    }
+ }
+
+--- a/src/dirty_ram_interp.c
++++ b/src/dirty_ram_interp.c
+@@ -1496,4 +1496,18 @@
+ }
+
++/* Hot overlay loops repeatedly decode the same register dependencies.
++ * Cache only the pure mask, tagged by the complete instruction so changes
++ * to RAM and savestate restores cannot reuse a stale value. */
++static inline uint32_t web_dep_mask(uint32_t pc, uint32_t insn) {
++    static struct { uint32_t word, mask; } cache[4096];
++    const unsigned slot = (pc >> 2) & 4095u;
++    if (!insn) return psx_cyc_dep_res_mask(0);
++    if (cache[slot].word != insn) {
++        cache[slot].mask = psx_cyc_dep_res_mask(insn);
++        cache[slot].word = insn;
++    }
++    return cache[slot].mask;
++}
++
+ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
+                                   uint32_t *next_pc_out) {
+@@ -1523,5 +1537,5 @@
+      * old flat per-instruction psx_advance_cycles(psx_instr_base_cycles). */
+     if (!(opc >= 0x20u && opc <= 0x26u))
+-        interp_cyc_step(cpu, psx_cyc_dep_res_mask(insn));
++        interp_cyc_step(cpu, web_dep_mask(pc, insn));
+ #endif
+
+@@ -2879,5 +2893,9 @@
+
+     /* Per-PC entry counter (visible via dirty_ram_stats). */
++#ifdef PSX_NO_DEBUG_TOOLS
++    DirtyRamPcEntry *pc_entry = NULL; /* No TCP dirty_ram_stats in the browser. */
++#else
+     DirtyRamPcEntry *pc_entry = pc_table_get_or_insert(phys);
++#endif
+     if (pc_entry) pc_entry->hits++;
+     {
+--- a/src/mdec.c
++++ b/src/mdec.c
+@@ -648,5 +648,14 @@
+ uint32_t mdec_get_decode_count(void) { return g_mdec_decode_count; }
+
++#include <emscripten.h>
++double web_decode_ms;
++static void decode_payload(void);
+ static void execute_decode(void) {
++    double start = emscripten_get_now();
++    decode_payload();
++    web_decode_ms += emscripten_get_now() - start;
++}
++
++static void decode_payload(void) {
+     uint32_t pos = 0;
+     uint32_t end = mdec.input_count;
+@@ -923,11 +932,10 @@
+             uint32_t n = max_words - moved;
+             if (n > need_words) n = need_words;
+-            for (uint32_t i = 0; i < n; i++) {
+-                uint32_t value = src[moved++];
+-                mdec.input[mdec.input_count++] = (uint16_t)value;
+-                if (mdec.input_count < mdec.expected_halfwords) {
+-                    mdec.input[mdec.input_count++] = (uint16_t)(value >> 16);
+-                }
+-            }
++            /* Wasm memory is little-endian. Preserve the final odd halfword. */
++            uint32_t halfwords = n * 2u;
++            if (halfwords > need_hw) halfwords = need_hw;
++            memcpy(mdec.input + mdec.input_count, src + moved, halfwords * 2u);
++            mdec.input_count += halfwords;
++            moved += n;
+             if (mdec.input_count >= mdec.expected_halfwords) {
+                 execute_command();
 --- a/src/frame_pacing.c
 +++ b/src/frame_pacing.c
-@@ -44,4 +44,20 @@
+@@ -44,4 +44,32 @@
  #define FRAME_PACER_CATCHUP_MAX_PERIODS 12u
 
 +#ifdef __EMSCRIPTEN__
 +#include <emscripten.h>
 +int web_frame_paced;
++double web_wait_ms;
++// A posted task yields to input, audio and paint without chaining nested
++// zero-timeout timers (clamped to ~4 ms in browsers).
++EM_ASYNC_JS(void, web_post_task, (), {
++    await Module['nextTask']();
++});
++void web_wait(unsigned ms) {
++    const double start = emscripten_get_now();
++    if (ms) emscripten_sleep(ms);
++    else web_post_task();
++    web_wait_ms += emscripten_get_now() - start;
++}
 +void frame_pacer_wait(FramePacer *p, double period_ms) {
 +    const uint64_t freq = SDL_GetPerformanceFrequency();
 +    const uint64_t period = (uint64_t)(freq * period_ms / 1000.0);
@@ -153,16 +461,89 @@
 +    const uint64_t left = p->next_deadline > now ? p->next_deadline - now : 0;
 +    p->next_deadline += period;
 +    web_frame_paced = 1;
-+    emscripten_sleep(freq ? (unsigned)(left * 1000 / freq) : 0);
++    web_wait(freq ? (unsigned)(left * 1000 / freq) : 0);
 +}
 +#else
  void frame_pacer_wait(FramePacer *p, double period_ms) {
      uint64_t freq = SDL_GetPerformanceFrequency();
-@@ -75,3 +91,4 @@
+@@ -75,3 +103,4 @@
      p->next_deadline += period;
  }
 +#endif
  #endif /* FRAME_PACING_PURE_ONLY */
+--- a/src/recomp_audio_drc.h
++++ b/src/recomp_audio_drc.h
+@@ -75,4 +75,6 @@
+
+     /* controller */
++    int elastic;            /* optional slow playback on a depleted queue */
++    double playback_rate;
+     double cur_step;        /* current source frames consumed per output frame */
+     double err_lp;          /* low-passed normalized error                     */
+@@ -219,4 +221,5 @@
+      * computed and the cursor would never advance. */
+     b->out_pos  = (double)(b->half - 1);
++    b->playback_rate = 1.0;
+     b->cur_step = cfg->source_rate / cfg->host_rate;
+     b->err_lp   = 0.0;
+@@ -321,5 +324,22 @@
+
+     double gstep = 1.0 / (b->cfg.host_rate * 0.003); /* ~3ms fade in/out */
+-    double step  = b->cur_step;
++    // Only engage below the normal working range. A depleted queue cannot
++    // sustain real-time pitch. Smooth the rate change over each callback.
++    double rate = b->playback_rate;
++    double target = 1.0;
++    if (b->elastic && b->primed && frames > 0) {
++        const double ms = b->stats.last_fill_ms;
++        const double reserve = fmax(105.0, frames * 1800.0 / b->cfg.host_rate);
++        if (ms < reserve) {
++            target = fmax(0.35, ms / reserve);
++            // Keep enough samples for the sinc filter's look-ahead.
++            double available = (double)b->in_count - b->out_pos - b->half - 1;
++            double limit = available / (frames * b->cur_step);
++            if ((rate + target) * 0.5 > limit)
++                rate = target = fmax(0.35, limit);
++        }
++    }
++    double delta = frames > 0 ? (target - rate) / frames : 0.0;
++    b->playback_rate = target;
+
+     for (int f = 0; f < frames; ++f) {
+@@ -335,7 +355,17 @@
+             if (phase >= b->cfg.phases) phase = b->cfg.phases - 1;
+             const float *cz = b->coeffs + (size_t)phase * b->cfg.taps;
+-            for (int k = 0; k < b->cfg.taps; ++k) {
+-                int64_t m = i - b->half + 1 + k;
+-                const float *sl = b->ring + (m % b->cap) * ch;
++            // Wrap once per output frame instead of an i64 remainder per tap.
++            size_t pos = (size_t)((i - b->half + 1) % b->cap);
++            if (ch == 2 && pos + b->cfg.taps <= (size_t)b->cap) {
++                // The usual stereo window is contiguous. Keep the same
++                // summation order without channel or wrap checks per tap.
++                const float *sl = b->ring + pos * 2;
++                for (int k = 0; k < b->cfg.taps; ++k) {
++                    s[0] += cz[k] * sl[2*k];
++                    s[1] += cz[k] * sl[2*k + 1];
++                }
++            } else for (int k = 0; k < b->cfg.taps; ++k) {
++                const float *sl = b->ring + pos * ch;
++                if (++pos == (size_t)b->cap) pos = 0;
+                 float w = cz[k];
+                 s[0] += w * sl[0];
+@@ -344,5 +374,5 @@
+             b->last_out[0] = s[0];
+             if (ch == 2) b->last_out[1] = s[1];
+-            b->out_pos += step;             /* advance only when we consumed */
++            b->out_pos += b->cur_step * rate;             /* advance only when we consumed */
+         } else {
+             /* underrun / not yet primed: hold last sample, let gain fade it out */
+@@ -353,4 +383,5 @@
+         }
+
++        rate += delta;
+         /* smooth gate: fade toward 1 when delivering real audio, toward 0 else */
+         double target_gain = have ? 1.0 : 0.0;
 --- a/src/host_time.c
 +++ b/src/host_time.c
 @@ -10,4 +10,7 @@

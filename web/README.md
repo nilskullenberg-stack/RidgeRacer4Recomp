@@ -1,8 +1,51 @@
-# Browser build
+# Play locally
 
-Initialize the pinned submodule and generate the game and OpenBIOS C sources
-as described in the root README. Use an activated Emscripten SDK, CMake 3.20+
-and GNU patch. Run these commands from the repository root.
+Web 1.0 supports the US single-track disc (SLUS-00797). Use desktop Chrome
+or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
+Use a fresh checkout so existing generated code and saves stay intact.
+
+## First build
+
+Install Git, Bash, a C++20 compiler, Make, CMake 3.20+, GNU patch and
+Python 3.11+. On Ubuntu 24.04 run the following in a terminal.
+
+```sh
+sudo apt update
+sudo apt install git build-essential cmake patch python3
+git clone https://github.com/emscripten-core/emsdk.git
+cd emsdk
+./emsdk install latest
+./emsdk activate latest
+source ./emsdk_env.sh
+cd ..
+git clone --branch v1.0.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+cd RidgeRacer4Recomp
+mkdir -p input
+```
+
+Copy your disc files into `input/`. Keep the BIN name exactly as written
+in the CUE. From the repository root run the launcher.
+
+```sh
+bash web/play.sh
+```
+
+It checks the 621,421,920-byte BIN against the SHA-1 in game.toml, downloads
+the pinned framework, builds both compilers, prepares OpenBIOS and game
+sources locally, and builds the Release target. Allow several GB of free
+disk space. Internet access is required for dependencies. On a low-memory
+machine use `JOBS=2 bash web/play.sh`.
+
+Open http://127.0.0.1:8080/ and choose both files. The server only listens
+on your computer. Friends should use the public release link and their
+own copy. Keep the server terminal open and stop with Ctrl+C. For future
+sessions use `bash web/play.sh --serve` from the same folder.
+
+## Rebuild or recover
+
+If Emscripten compilation fails after generation, reactivate the SDK with
+`source ../emsdk/emsdk_env.sh` if needed. With generated game and OpenBIOS
+sources already in place, run the following from the repository root.
 
 ```sh
 emcmake cmake -S . -B build/web -DCMAKE_BUILD_TYPE=Release
@@ -25,7 +68,7 @@ license when distributing the build. Keep disc images out of the build tree.
 `runtime.patch` there. When updating the submodule, check the patch against
 the new revision and configure a fresh build. The web target substitutes
 `psx_fiber.c` for the POSIX fiber implementation. Frame pacing yields through
-Asyncify, including a zero-delay yield for frames that bypass pacing.
+Asyncify, using a MessageChannel task when no timer delay is due.
 
 The default configuration uses the software renderer. Requesting a WebGL2
 context does not convert desktop GLSL shaders to GLSL ES.
@@ -42,3 +85,93 @@ Browser slots use IndexedDB on the current origin. Reopen the same site
 Clearing site data removes saves and bindings. These slots are separate from
 memory cards. Only saves made through the browser panel are persisted there.
 The web build targets browsers with WebAssembly SIMD and bulk memory support.
+
+## Frame and audio meter
+
+The top-right meter updates about once per second. FPS counts runtime
+presentations, including repeated images. Speed compares simulated vblanks
+with the guest clock. A game that presents every other vblank can show
+30 FPS at 100% speed. These readings do not measure monitor refresh.
+
+Click the meter to expand it, including in fullscreen. Read it during a race
+with the tab in front. Ignore the first interval after switching tabs.
+
+- **Audio queue** measures buffered source audio at the sample time. The
+  controller targets 180 ms before a pull. Each 2048-frame pull consumes
+  roughly 43–46 ms at 48 or 44.1 kHz.
+- **Underrun** measures missing output audio during the last interval.
+  Low speed and rising underruns indicate the game is falling behind.
+- **Dropped** measures source audio discarded when the ring overflows.
+- **Max callback gap** measures the longest time between SDL pulls.
+  Long gaps can indicate delayed browser callbacks even with a full queue.
+  The counters cannot measure glitches downstream in the audio device.
+
+Run `python3 web/test-panel.py` with Playwright and Chromium installed to
+exercise the UI with simulated runtime data.
+
+The expanded meter also splits elapsed time per simulated frame into **Draw**
+(final display conversion and presentation), **Wait** (frame pacing yields,
+including browser scheduling delays), and **Work** (everything else, including
+guest execution and software rasterization). These are wall times, not GPU
+timings. **Interpreted** counts dirty-RAM interpreter instructions per guest
+frame. Compare readings before and after a slowdown. At 59.94 Hz the total
+budget is about 16.7 ms.
+
+After two slow samples with measurable presentation cost, the browser can
+omit one in three ordinary software presentations. Simulation, input and audio
+continue on every tick. The meter shows how many presentations were omitted
+in the last interval. The runtime backs off when speed does not improve or
+full cadence fits again. Append `?frameskip=0` to disable this for comparison.
+
+## Graphics
+
+Open **Graphics** before choosing the disc, or use F2 → Graphics in fullscreen.
+Settings persist on this origin. Select 1× for performance or 2× to render
+supported 3D scenes at double width and height. Choose the resolution before
+loading the disc. Changes during a session take effect on the next launch.
+Save progress before reloading. The meter shows the active renderer scale.
+Recorded video still has its original detail.
+
+The other options apply during play. Smooth scaling filters the final image.
+Bilinear filtering samples neighbouring texture pixels in the software
+renderer. Frame blending can soften repeated-frame motion in eligible 3D
+scenes at the cost of possible trails. Present every frame disables adaptive
+skipping. It cannot increase the source animation rate or make slow hardware
+meet the 16.7 ms budget. Restore performance defaults to return to 1× with
+smooth display scaling and adaptive presentation.
+
+**Video decode** measures MDEC decode work averaged per simulated frame.
+It is included in Work. Compare the same scene at 1× before enabling
+enhancements. A zero audio queue with high Work and little Wait suggests
+audio production is falling behind real time.
+
+When the browser hides the game tab, the runtime pauses at a frame boundary
+and pauses SDL audio. Returning resumes the game and starts a fresh timing
+sample. Visible windows can still run simultaneously. Close other copies
+when measuring performance.
+
+Drop one CUE and all of its BIN tracks onto the launch card or use **Choose
+files**. The picker matches filenames without regard to case and stages them
+with the spelling used in the CUE.
+
+**Performance** selects 1× with smooth scaling. **Pixel sharp** selects 1×
+with nearest-neighbour scaling. **High detail** selects 2× with texture
+filtering. These presets leave brightness, color, the FPS meter and audio
+preferences alone. **Reset all settings on this page** restores those too.
+
+Enable **Slow audio when the queue runs low** to trade pitch for fewer gaps
+when simulation falls behind. Playback returns to normal as the buffer fills.
+This setting is off by default. It cannot recover lost simulation time or
+cover a long stall in the browser's audio callback.
+
+## Local checks
+
+With Python Playwright and Chromium installed, run the browser tests from
+the repository root. The tests simulate the runtime and use synthetic files.
+After configuring the web build, use a native C compiler for the audio test.
+
+```sh
+python3 web/test-panel.py
+cc -O3 -Ibuild/web/web-runtime/src web/test-audio.c -lm -o build/web/test-audio
+build/web/test-audio
+```

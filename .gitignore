@@ -16,9 +16,16 @@ disc/
 .vs/
 *.user
 *.suo
-input/ 
+input/
 build-recompiler/
 generated/
 psx-runtime_generated_sources.txt
 # Launcher user settings (per-user, written to %APPDATA%\%RidgeRacer4Recomp\)
 launcher/launcher-config.json
+
+# Local web artifacts and interpreter caches
+build-*/
+__pycache__/
+*.bin
+*.cue
+*.wasm

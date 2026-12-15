@@ -19,6 +19,58 @@ def start_runtime(page):
     assert page.locator("#slots .row").count() == 12
 
 
+def check_picker(page):
+    page.set_viewport_size({"width": 375, "height": 720})
+    page.evaluate("""() => {
+        window.written = [];
+        window.FS = {mkdirTree() {}, readdir: () => ['.', '..'],
+                     writeFile: path => written.push(path)};
+        window.selected = pickDisc(false);
+    }""")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.locator('#pickArea input').set_input_files([
+        {"name": "missing.cue", "mimeType": "text/plain", "buffer": b'FILE "other.bin" BINARY'},
+        {"name": "track.bin", "mimeType": "application/octet-stream", "buffer": b'123'},
+    ])
+    page.wait_for_function("document.querySelector('#pickArea input').disabled === false")
+    assert "every BIN" in page.inner_text("#pickArea")
+    page.locator('#pickArea input').set_input_files([
+        {"name": "game.cue", "mimeType": "text/plain",
+         "buffer": b'FILE "track.bin" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00'},
+        {"name": "track.bin", "mimeType": "application/octet-stream", "buffer": b'123'},
+    ])
+    page.wait_for_function("document.querySelector('#pickArea input').disabled === false")
+    assert "copy finished" in page.inner_text("#pickArea")
+    assert page.evaluate("window.written") == []
+    page.evaluate("""() => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File(['FILE "Track.BIN" BINARY'], 'game.CUE'));
+        dataTransfer.items.add(new File(['123'], 'track.bin'));
+        document.querySelector('.garage').dispatchEvent(new DragEvent('drop', {dataTransfer}));
+    }""")
+    page.wait_for_selector("#launch", state="hidden", timeout=3000)
+    assert page.evaluate("window.selected") == "/disc/game.CUE"
+    assert page.evaluate("window.written") == ["/disc/game.CUE", "/disc/Track.BIN"]
+    page.click("#graphics")
+    assert page.evaluate("document.querySelector('#panel').scrollWidth <= document.querySelector('#panel').clientWidth")
+    page.click("#quality")
+    page.check("#adaptiveAudio")
+    page.uncheck("#showMeter")
+    page.locator("#brightness").fill("110")
+    page.reload()
+    assert page.evaluate("Module.videoFlags === 3 && Module.adaptiveAudio")
+    assert "110%" in page.evaluate("Module.canvas.style.filter")
+    page.evaluate("Module.reportFrame(59.94, 1, 150, 0, 0, 46)")
+    assert page.locator("#meter").is_hidden()
+    page.click("#graphics")
+    page.click("#classic")
+    assert page.evaluate("Module.videoFlags === 0")
+    page.click("#restoreVideo")
+    assert page.evaluate("!Module.adaptiveAudio && Module.canvas.style.filter === 'none'")
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.reload()
+
+
 def check_panel(page):
     web = Path(__file__).parent
     script = (web / "disc-picker.js").read_text(encoding="utf-8")
@@ -27,8 +79,59 @@ def check_panel(page):
     page.route("http://localhost/**", lambda route: route.fulfill(
         body=html, content_type="text/html"))
     page.goto("http://localhost/")
+    check_picker(page)
+    page.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+        window.resumed = false;
+        Module.whenVisible().then(() => window.resumed = true);
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    assert not page.evaluate("window.resumed")
+    page.evaluate("""() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    page.wait_for_function("window.resumed")
+    page.evaluate("Module.whenVisible()")
+    page.click("#graphics")
+    assert page.evaluate("Module.videoFlags") == 1
+    page.select_option("#scale", "2")
+    page.check("#textures")
+    page.check("#blend")
+    assert page.evaluate("Module.videoFlags") == 7
+    page.reload()
+    assert page.evaluate("Module.videoScale()") == 2
+    assert page.evaluate("Module.videoFlags") == 7
+    page.click("#graphics")
+    page.check("#allFrames")
+    assert page.evaluate("Module.videoFlags") == 15
+    assert all(page.evaluate("Module.reportFrame(36, .60, 5, 400, 0, 45, 22, 5, .8, 0)") == 0
+               for _ in range(3))
+    page.click("#performance")
+    assert "reload" in page.locator("#videoNote").inner_text()
+    page.reload()
+    assert page.evaluate("Module.videoScale()") == 1
+    assert page.evaluate("Module.videoFlags") == 1
+    page.evaluate("() => Promise.all([Module.nextTask(), Module.nextTask()])")
+    page.evaluate("Module.reportFrame(29.97, 1, 125, 2.5, 0, 46)")
+    meter = page.locator("#meter")
+    assert meter.inner_text() == "30.0 FPS · 100% speed"
+    meter.click()
+    assert "Underrun 2.5 ms" in meter.inner_text()
+    slow = "Module.reportFrame(36, 0.60, 5, 400, 0, 45, 22, 5, 0.8, 0, 12345)"
+    assert page.evaluate(slow) == 0
+    assert page.evaluate(slow) == 1
+    assert "Interpreted 12345 insns/frame" in meter.inner_text()
+    assert "Work 22.0 · Draw 5.0 · Wait 0.8 ms" in meter.inner_text()
+    assert page.evaluate("Module.reportFrame(26, 0.66, 5, 300, 0, 44, 22, 3, 0.3, 13)") == 1
+    assert page.evaluate("Module.reportFrame(24, 0.60, 5, 400, 0, 45, 24, 3, 0.8, 12)") == 0
     page.click("#full")
     page.wait_for_function("!!document.fullscreenElement")
+    assert meter.is_visible()
+    page.evaluate("Module.reportFrame(59.94, 1, 150, 0, 0, 42, 11, 1, 4, 0, 11000, 2.4, 2)")
+    assert "Video decode 2.4 ms · 2×" in meter.inner_text()
+    page.evaluate("Module.reportFrame(40, 0.67, -1, 0, 0, 0)")
+    assert "Audio stats unavailable" in meter.inner_text()
     start_runtime(page)
     row = page.locator("#slots .row").first
     save = row.get_by_text("Save", exact=True)
@@ -56,6 +159,8 @@ def check_panel(page):
 
     page.click("#keyTab")
     page.locator("#bindings .row").filter(has_text="Cross").locator("button").first.click()
+    page.keyboard.press("F2")
+    assert page.locator("#panel").is_visible()
     page.keyboard.press("j")
     page.keyboard.press("F2")
     assert not page.locator("#panel").is_visible()
@@ -63,6 +168,8 @@ def check_panel(page):
     page.evaluate("() => { Module.canvas.onkeydown = e => window.translated = e.code; }")
     page.keyboard.press("j")
     assert page.evaluate("window.translated") == "KeyX"
+    page.goto("http://localhost/?frameskip=0")
+    assert all(page.evaluate(slow) == 0 for _ in range(3))
 
 
 if __name__ == "__main__":

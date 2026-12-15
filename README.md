@@ -1,40 +1,58 @@
-# Ridge Racer Type 4 - Recomp
+# Ridge Racer Type 4 · Web 1.0
 
-> **Work in Progress:** This recompilation project is currently under development. Features, compatibility, performance, and functionality may change as development continues.
+An unofficial browser port for players with their own US PlayStation disc
+image. This release contains the browser runtime source and local build
+tools. Each player builds once on Linux and plays in a desktop browser.
+The original disc, game executable and compiled game are excluded.
 
-A modern fan-made recompilation project for **Ridge Racer Type 4**, originally released for the **Sony PlayStation**.
+**[Get the web release](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/releases/tag/v1.0.0)** ·
+**[First launch and troubleshooting](web/README.md)** ·
+**[Report a problem](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/issues)**
 
-## Built With PSXRecomp
+## First launch
 
-This project is built using [PSXRecomp](https://github.com/mstan/psxrecomp), the PlayStation 1 static recompiler framework created by mstan. The framework is included in this project as a Git submodule.
+Use a Linux machine with an activated Emscripten SDK and the
+[required tools](web/README.md). Clone the release with Git.
 
-## Disc Required
+```sh
+git clone --branch v1.0.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+cd RidgeRacer4Recomp
+mkdir -p input
+```
 
-This project **does not include the original game disc image or copyrighted assets**.
+Copy your US BIN and matching CUE into `input/`, then run
+`bash web/play.sh`. When the server starts, open
+[the local player](http://127.0.0.1:8080/) and select both files.
+For later sessions run `bash web/play.sh --serve`. Keep that terminal
+open while playing. Press Ctrl+C to stop.
 
-To play, you must provide your **own legally obtained copy** of *Ridge Racer Type 4*.
+## Driving and display
 
-The original game disc image must **not** be uploaded to this repository or included with releases.
+| Action | Default keys |
+| --- | --- |
+| Steer and navigate | Arrow keys or WASD |
+| Accelerate / brake | Z or Space / X or left Shift |
+| Shift down / up | Q / E |
+| Start / select | Enter / Backspace |
+| Menu / fullscreen | F2 / F11 |
 
-## Features
+Start with **Performance**. Try **High detail** before selecting your disc
+for 2× 3D rendering. Click the FPS meter for speed and audio diagnostics.
+The [browser guide](web/README.md) covers the 12 save slots, remapping,
+audio and graphics. Saves live in your browser profile.
 
-* PlayStation recompilation
-* **Work in progress / actively being developed**
-* Requires the user's own legally obtained game disc/image
-* No copyrighted game disc files are distributed with this project
-* No original game artwork, music, or other copyrighted game assets are included
-* Fullscreen support
-* Designed for modern systems
-* Keyboard controls
-* Source code intended to support community contributions
-* Bug fixes and feature improvements welcome
+## Project and distribution
 
-## Controls
+This project uses [PSXRecomp](https://github.com/omegakatana92/psxrecomp)
+as a pinned submodule. Share the release link. Keep disc images, generated
+sources, saves and game builds private. This project is unaffiliated with
+the original publisher.
 
-Controls depend on the current runtime configuration.
+<details>
+<summary>Legacy Windows packaging and native development notes</summary>
 
-Keyboard and controller bindings may be configurable through the project's input configuration.
-
+The following notes describe the upstream Windows package. The Web 1.0
+release in this repository targets the browser.
 
 ## First run: download versus source checkout
 
@@ -285,3 +303,5 @@ This project does not distribute the original game disc image or copyrighted gam
 Users must provide their own legally obtained copy of the game.
 
 This project is an independent fan-made recompilation and is **not affiliated with or endorsed by the original game's rights holders.**
+
+</details>
