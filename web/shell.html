@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ridge Racer Type 4</title>
+<title>Ridge Racer Type 4 · Web 1.0</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101115'/%3E%3Cpath d='M4 24L12 8M12 24L20 8M20 24L28 8' stroke='%23ffd143' stroke-width='4'/%3E%3C/svg%3E">
 <style>
 :root { color-scheme:dark; --gold:#ffd143; --line:#393b43; --muted:#b9bcc5; --surface:#1b1d22 }
 * { box-sizing:border-box }
@@ -198,7 +199,8 @@ var Module = {
   const meter = document.getElementById('meter');
   let summary = '', details = '';
   function updateMeter() {
-    meter.textContent = summary + (meter.getAttribute('aria-expanded') === 'true' ? details : '');
+    const next = summary + (meter.getAttribute('aria-expanded') === 'true' ? details : '');
+    if (meter.textContent !== next) meter.textContent = next;
   }
   meter.onclick = () => {
     meter.setAttribute('aria-expanded', meter.getAttribute('aria-expanded') !== 'true');
@@ -245,8 +247,9 @@ var Module = {
                  '\nSkipped presents ' + skipped +
                  '\nInterpreted ' + Math.round(interpreted) + ' insns/frame';
     }
-    meter.hidden = !document.getElementById('showMeter').checked;
-    updateMeter();
+    const visible = document.getElementById('showMeter').checked;
+    if (meter.hidden === visible) meter.hidden = !visible;
+    if (visible) updateMeter();
     return Number(adjustPresentation(speed, work, draw, wait, skipped));
   };
   const canvas = Module.canvas;

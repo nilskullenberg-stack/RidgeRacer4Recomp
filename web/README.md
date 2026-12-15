@@ -1,8 +1,51 @@
-# Browser build
+# Play locally
 
-Initialize the pinned submodule and generate the game and OpenBIOS C sources
-as described in the root README. Use an activated Emscripten SDK, CMake 3.20+
-and GNU patch. Run these commands from the repository root.
+Web 1.0 supports the US single-track disc (SLUS-00797). Use desktop Chrome
+or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
+Use a fresh checkout so existing generated code and saves stay intact.
+
+## First build
+
+Install Git, Bash, a C++20 compiler, Make, CMake 3.20+, GNU patch and
+Python 3.11+. On Ubuntu 24.04 run the following in a terminal.
+
+```sh
+sudo apt update
+sudo apt install git build-essential cmake patch python3
+git clone https://github.com/emscripten-core/emsdk.git
+cd emsdk
+./emsdk install latest
+./emsdk activate latest
+source ./emsdk_env.sh
+cd ..
+git clone --branch v1.0.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+cd RidgeRacer4Recomp
+mkdir -p input
+```
+
+Copy your disc files into `input/`. Keep the BIN name exactly as written
+in the CUE. From the repository root run the launcher.
+
+```sh
+bash web/play.sh
+```
+
+It checks the 621,421,920-byte BIN against the SHA-1 in game.toml, downloads
+the pinned framework, builds both compilers, prepares OpenBIOS and game
+sources locally, and builds the Release target. Allow several GB of free
+disk space. Internet access is required for dependencies. On a low-memory
+machine use `JOBS=2 bash web/play.sh`.
+
+Open http://127.0.0.1:8080/ and choose both files. The server only listens
+on your computer. Friends should use the public release link and their
+own copy. Keep the server terminal open and stop with Ctrl+C. For future
+sessions use `bash web/play.sh --serve` from the same folder.
+
+## Rebuild or recover
+
+If Emscripten compilation fails after generation, reactivate the SDK with
+`source ../emsdk/emsdk_env.sh` if needed. With generated game and OpenBIOS
+sources already in place, run the following from the repository root.
 
 ```sh
 emcmake cmake -S . -B build/web -DCMAKE_BUILD_TYPE=Release

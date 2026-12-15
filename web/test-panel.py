@@ -34,6 +34,14 @@ def check_picker(page):
     ])
     page.wait_for_function("document.querySelector('#pickArea input').disabled === false")
     assert "every BIN" in page.inner_text("#pickArea")
+    page.locator('#pickArea input').set_input_files([
+        {"name": "game.cue", "mimeType": "text/plain",
+         "buffer": b'FILE "track.bin" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00'},
+        {"name": "track.bin", "mimeType": "application/octet-stream", "buffer": b'123'},
+    ])
+    page.wait_for_function("document.querySelector('#pickArea input').disabled === false")
+    assert "copy finished" in page.inner_text("#pickArea")
+    assert page.evaluate("window.written") == []
     page.evaluate("""() => {
         const dataTransfer = new DataTransfer();
         dataTransfer.items.add(new File(['FILE "Track.BIN" BINARY'], 'game.CUE'));

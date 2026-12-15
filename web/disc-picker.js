@@ -40,6 +40,7 @@ function pickDisc(retry) {
       }
       input.disabled = true;
       try {
+        if (cues[0].size > 1024 * 1024) throw new Error('The CUE is too large. Select the small text file.');
         const cue = await cues[0].text();
         const tracks = Array.from(cue.matchAll(/^\s*FILE\s+(?:"([^"]+)"|(\S+))/gim),
                                   m => m[1] || m[2]);
@@ -57,6 +58,16 @@ function pickDisc(retry) {
           names.set(key, name);
         }
         if (names.size !== bins.length) throw new Error('Choose only the tracks listed in this CUE.');
+        // Check the standard US layout before allocating a disc-sized buffer.
+        if (bins.length === 1 && /^\s*TRACK\s+0?1\s+MODE2\/2352\s*$/im.test(cue) &&
+            /^\s*INDEX\s+01\s+00:00:00\s*$/im.test(cue)) {
+          const track = bins[0];
+          if (track.size !== 621421920)
+            throw new Error('Expected a 621,421,920-byte US BIN. Check that the copy finished.');
+          const offset = 16 * 2352 + 25;
+          if (await track.slice(offset, offset + 5).text() !== 'CD001')
+            throw new Error('Cannot read the disc header. Check your US BIN and CUE.');
+        }
         FS.mkdirTree('/disc');
         for (const name of FS.readdir('/disc')) {
           if (name !== '.' && name !== '..') FS.unlink('/disc/' + name);
