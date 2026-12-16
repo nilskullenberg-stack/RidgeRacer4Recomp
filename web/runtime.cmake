@@ -33,3 +33,12 @@ list(APPEND PSXRECOMP_RUNTIME_SOURCES "${CMAKE_CURRENT_LIST_DIR}/psx_fiber.c")
 
 # Select the decoder's checked SSE2 kernels via Emscripten's Wasm SIMD headers.
 set_property(SOURCE "${web_runtime}/src/mdec.c" APPEND PROPERTY COMPILE_OPTIONS -msse2)
+
+if(R4_DISC_ONLY)
+  # The BIOS dispatcher still needs the disc adapter. The RAM interpreter
+  # has no generated game functions to probe or call back into.
+  set_property(SOURCE "${web_runtime}/src/memory.c" APPEND PROPERTY
+    COMPILE_DEFINITIONS R4_DISC_ONLY=1)
+  set_property(SOURCE "${web_runtime}/src/dirty_ram_interp.c" APPEND PROPERTY
+    COMPILE_OPTIONS -UPSX_HAS_GAME_DISPATCH)
+endif()

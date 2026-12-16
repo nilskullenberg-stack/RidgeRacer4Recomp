@@ -1,5 +1,5 @@
-// No compiled game entries. The pinned runtime interprets live disc-loaded
-// RAM for clean game-text misses, including pages populated by CD DMA.
+// No compiled game entries. Keep the BIOS dispatcher and boot range
+// checks linked while the interpreter runs live application RAM.
 #include "psx_runtime.h"
 
 int psx_game_address_in_text(uint32_t addr) {
