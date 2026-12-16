@@ -200,3 +200,24 @@ python3 web/test-panel.py
 cc -O3 -Ibuild/web/web-runtime/src web/test-audio.c -lm -o build/web/test-audio
 build/web/test-audio
 ```
+
+## Race photos and picture quality
+
+Click **Capture** during play to save a single frame as your next launcher
+cover. You can also use **+ Screenshot** on the launch card to choose a PNG,
+JPEG or WebP. The three most recent pictures stay in this browser at up to
+960 pixels on the long edge. Choose a thumbnail to change the cover or
+**Clear photos** to restore the illustration. Capture stops after one frame.
+If capture is unavailable, use a screenshot from your device.
+
+**Crisp** keeps 1× rendering, uses nearest sampling during game presentation
+and smooths the final fit to the screen. Try this first on an 8 GB Mac.
+**HD Balanced** applies that display treatment to 2× rendering without
+bilinear texture filtering or blending. This can still cost four times as
+many rasterized pixels. Select the resolution before choosing the disc.
+The optional 2× mode cannot restore detail missing from the original movies.
+
+New builds use 1,024 fractional phases for 32-tap stereo resampling. This
+adds 64 KiB of coefficient storage and keeps the tap count unchanged. Existing
+builds retain their compiled audio implementation. Run the native audio
+test above for a fixed-tone comparison and the simulated slowdown test.

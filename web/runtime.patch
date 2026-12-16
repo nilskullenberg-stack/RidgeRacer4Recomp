@@ -296,15 +296,17 @@
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -13617,4 +13788,7 @@
+@@ -13617,4 +13788,9 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // Recover from short production stalls before the queue empties.
++                // Finer fractional timing at the same 32 taps per output sample.
++                cfg.phases = 1024;
 +                cfg.max_correction = 0.015;
 +                cfg.slew_pp_per_s = 3.0;
                  if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
              }
-@@ -13650,4 +13824,8 @@
+@@ -13650,4 +13826,8 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
 +    // Let the browser scale to the viewport instead of asking SDL to
@@ -313,7 +315,7 @@
 +    g_video_win_w_explicit = true;
      int game_w = g_video_win_w, game_h = 0;
      clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
-@@ -14077,4 +14255,11 @@
+@@ -14077,4 +14257,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
