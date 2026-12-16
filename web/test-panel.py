@@ -125,6 +125,35 @@ def check_panel(page):
         assert page.evaluate("[Module.requestedScale, Module.videoFlags]") == [size, flags]
         assert page.locator(".presets [aria-pressed=true]").count() == 1
         page.evaluate("size => Module.activeVideo('abc1234', size)", size)
+    page.select_option("#textureLod", "2")
+    assert page.evaluate("Module.videoFlags") == 128
+    page.check("#textures")
+    assert page.evaluate("Module.videoFlags") == 2
+    page.uncheck("#textures")
+    page.click("#detailPanel summary")
+    capture = """() => {
+        const source = new Uint16Array(65536).fill(0x801f);
+        const target = new Uint16Array(262144);
+        source[0] = 0;
+        const used = Module.texturePage(42, source, target);
+        return [used, target[0], target[2]];
+    }"""
+    assert page.evaluate(capture) == [0, 0, 0]
+    with page.expect_download() as info:
+        page.click("#savePage")
+    file = info.value
+    assert file.suggested_filename == "r4-0000002a.png"
+    page.set_input_files("#packFiles", {"name": file.suggested_filename,
+                         "mimeType": "image/png", "buffer": file.path().read_bytes()})
+    page.wait_for_function("Module.reloadPack")
+    assert page.evaluate(capture) == [1, 0, 0x801f]
+    assert page.evaluate(capture.replace("0x801f", "0x03e0")) == [1, 0, 0x001f]
+    page.set_input_files("#packFiles", {"name": "bad.png", "mimeType": "image/png", "buffer": b"bad"})
+    assert "unchanged" in page.inner_text("#packStatus")
+    assert page.evaluate(capture)[0] == 1
+    page.click("#clearPack")
+    assert page.evaluate(capture)[0] == 0
+    page.select_option("#textureLod", "0")
     page.evaluate("Module.sourceSize = [1280, 960, 4, 0]")
     page.evaluate("Module.reportFrame(59.94, 1, 120, 0, 0, 50)")
     assert "1280×960" in page.inner_text("#sourceInfo")

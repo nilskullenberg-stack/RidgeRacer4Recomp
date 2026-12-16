@@ -223,6 +223,42 @@ watch **speed**, **Work**, **Draw** and the audio queue. The scale shown
 in Graphics reflects the actual renderer, even when presentations are
 skipped. If speed remains below 100%, try **Ultra** at 3×.
 
+### HD textures and texture LOD
+
+Rebuild the player to get **Graphics → HD texture pack**. Choose **Ultra**
+or **Maximum**, leave bilinear texture filtering off, then select an option
+under **Texture LOD**. Original is the default. Nearby and Extended apply
+2× edge-aware enlargement when a source texel covers at least one or
+one-quarter of a native screen pixel respectively. All distances removes
+that threshold. The estimate uses projected triangle area, so the same
+texture can switch detail as the camera moves. This affects visible
+surfaces only. The game still decides when to draw objects or swap models.
+
+The player generates the enhanced pages from your own disc in memory.
+Scale2x smooths diagonal edges but cannot recover artwork missing from the
+source. To add detail, open **Custom PNG replacements** during a race.
+
+1. Pick a recent texture page and choose **Save template**. The 512×512
+   template contains the original page enlarged with nearest sampling.
+2. Edit the artwork you want to replace, keeping the dimensions and the
+   filename (for example, `r4-0123abcd.png`).
+3. Choose **Load pack** and select up to 32 such PNG files together,
+   each at most 2 MiB. A successful import replaces the previous set.
+   Transparent areas retain original texels. Original cutouts and
+   semi-transparency flags are preserved. **Clear pack** removes the
+   imported images. Reopen your files after a page reload.
+
+Only eligible 4-bit and 8-bit indexed triangles in the high-resolution
+mirror use these pages. Sprites, movies, wrapped pages, texture windows
+and 1× rendering keep the regular renderer. The cache holds 12 pages,
+builds at most two per frame and checks each page on first use each frame.
+Changes later in that frame can appear one frame late. Uncached surfaces
+use original textures. Page IDs hash all decoded pixels, so a palette
+change or other artwork on the same page can prevent a match. The player
+keeps up to 32 recent templates locally in memory.
+
+### Picture and motion
+
 Adjust brightness, contrast, saturation, color and optional CRT scanlines
 independently. Presets keep picture, audio and meter preferences. **Reset
 graphics and audio** restores the initial settings. Blending can soften

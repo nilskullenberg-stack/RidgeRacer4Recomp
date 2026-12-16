@@ -3,6 +3,7 @@
 find_program(PSX_PATCH patch REQUIRED)
 set(web_runtime "${CMAKE_CURRENT_BINARY_DIR}/web-runtime")
 configure_file("${CMAKE_CURRENT_LIST_DIR}/hires.h" "${web_runtime}/src/hires.h" COPYONLY)
+configure_file("${CMAKE_CURRENT_LIST_DIR}/detail.h" "${web_runtime}/src/detail.h" COPYONLY)
 set(web_patch "${CMAKE_CURRENT_LIST_DIR}/runtime.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${web_patch}")
 set(web_sources main.cpp interrupts.c memory.c gpu.c gpu_sw_renderer.c dirty_ram_interp.c mdec.c frame_pacing.c host_time.c crash_trace.c

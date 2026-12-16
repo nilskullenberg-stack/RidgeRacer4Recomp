@@ -45,5 +45,44 @@ int main(void) {
         if ((differences > 0) != (s > 1)) return 5;
         printf("%dx: %d subpixels differ from native enlargement\n", s, differences);
     }
+    sw_renderer_set_scale(4);
+    RTarget native = rt_native(), hi = rt_hires();
+    memset(pixels, 0, sizeof pixels);
+    pixels[0] = 0x7c00;
+    pixels[1] = 31;
+    // Page 8, palette at (0,0), L-shaped diagonal around (1,1).
+    pixels[512] = 0x10;
+    pixels[1536] = 1;
+    #define DETAIL(target, size) web_detail(&(target), 8,0,0, 0,0,size,0,0,size, 0,0,8,0,0,8)
+    web_detail_frame(1,0);
+    if (DETAIL(native,32) || DETAIL(hi,16)) return 6;
+    web_detail_frame(2,0);
+    const uint16_t *hd = DETAIL(hi,16);
+    if (!hd || hd[1026] != 31 || hd[1027] != 0x7c00 || DETAIL(hi,8)) return 7;
+    pixels[1] = 0x3e0;
+    web_detail_frame(3,0);
+    hd = DETAIL(hi,8);
+    if (!hd || hd[1026] != 0x3e0) return 8;
+    pixels[0] = 0;
+    web_detail_frame(3,0);
+    hd = DETAIL(hi,8);
+    if (!hd || hd[1026] != 0) return 9;
+    // A second page is allowed, a third falls back until the next frame.
+    if (!web_detail(&hi, 9,0,0, 0,0,8,0,0,8, 0,0,8,0,0,8) || web_budget) return 12;
+    if (web_detail(&hi, 10,0,0, 0,0,8,0,0,8, 0,0,8,0,0,8)) return 13;
+    web_detail_frame(3,0);
+    if (!DETAIL(hi,8) || web_budget != 2) return 14;
+    pixels[512] = 1;
+    web_detail_frame(3,0);
+    hd = DETAIL(hi,8);
+    if (!hd || hd[0] != 0x3e0 || web_budget != 1) return 15;
+    web_detail_frame(3,1);
+    if (web_pages || !DETAIL(hi,8)) return 16;
+    sw_set_texture_filter(1);
+    if (DETAIL(hi,32)) return 10;
+    web_detail_frame(0,0);
+    if (web_pages) return 11;
+    sw_renderer_set_scale(1);
+    puts("Texture LOD, palette refresh and cutouts passed");
     return 0;
 }
