@@ -178,9 +178,128 @@ function pickDisc(retry) {
     hd: [2, 0, true], quality: [2, 3, false], ultra: [3, 0, true],
     cinema: [3, 3, false], maximum: [4, 0, true]
   };
+  // Keep pack data local to this tab. Never retain views into a growing Wasm heap.
+  // Ship the controls in index.js so existing Web 2.0 launchers also get them.
+  filters[1].closest('label').insertAdjacentHTML('afterend', `
+<section id="detailPanel">
+<h3>HD texture pack</h3>
+<label>Texture LOD<select id="textureLod">
+<option value="0">Original</option><option value="1">2× · Nearby</option>
+<option value="2">2× · Extended</option><option value="3">2× · All distances</option>
+</select></label>
+<p id="detailNote"></p>
+<details><summary>Custom PNG replacements</summary>
+<p>Play with HD textures on to collect pages. Save a template, edit it at 512×512 and keep its filename. Choose up to 32 PNGs together for this tab.</p>
+<label>Recent page<select id="texturePage"></select></label>
+<div class="files"><button id="savePage" disabled>Save template</button>
+<label class="import">Load pack<input id="packFiles" style="width:100%;height:100%" type="file" accept="image/png" multiple></label>
+<button id="clearPack">Clear pack</button></div>
+<p role="status" id="packStatus"></p>
+</details></section>
+  `);
+  const lod = byId('textureLod');
+  const sources = new Map();
+  let replacements = new Map();
+  const pageList = byId('texturePage');
+  const packStatus = byId('packStatus');
+  Module['texturePage'] = (hash, source, target) => {
+    const key = hash.toString(16).padStart(8, '0');
+    if (!sources.has(key)) {
+      if (sources.size === 32) {
+        sources.delete(sources.keys().next().value);
+        pageList.remove(0);
+      }
+      sources.set(key, source.slice());
+      pageList.add(new Option(key, key));
+      byId('savePage').disabled = false;
+    }
+    const art = replacements.get(key);
+    if (!art) return 0;
+    for (let i = 0; i < target.length; ++i) {
+      const c = source[((i >> 10) << 8) | ((i >> 1) & 255)];
+      // Zero means cutout. Use the closest visible black for non-STP texels.
+      const color = (art[i] & 32767) | (c & 32768);
+      target[i] = c && art[i] ? (color || 0x421) : c;
+    }
+    packStatus.textContent = 'Applied HD page ' + key;
+    return 1;
+  };
+  function packCanvas() {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 512;
+    return canvas.getContext('2d');
+  }
+  byId('savePage').onclick = () => {
+    const key = pageList.value;
+    const src = sources.get(key);
+    if (!src) return;
+    const ctx = packCanvas();
+    const image = ctx.createImageData(512, 512);
+    for (let i = 0; i < 512*512; ++i) {
+      const c = src[((i >> 10) << 8) | ((i >> 1) & 255)];
+      for (let n = 0; n < 3; n++) {
+        const channel = (c >> (5*n)) & 31;
+        image.data[i*4+n] = (channel << 3) | (channel >> 2);
+      }
+      image.data[i*4+3] = c ? 255 : 0;
+    }
+    ctx.putImageData(image, 0, 0);
+    const a = document.createElement('a');
+    a.href = ctx.canvas.toDataURL();
+    a.download = 'r4-' + key + '.png';
+    a.click();
+  };
+  const packFiles = byId('packFiles');
+  packFiles.onchange = async () => {
+    const files = Array.from(packFiles.files);
+    if (!files.length) return;
+    packFiles.disabled = byId('clearPack').disabled = true;
+    try {
+      if (files.length > 32) throw Error();
+      const pack = new Map();
+      for (const file of files) {
+        const match = /^r4-([a-f0-9]{8})\.png$/i.exec(file.name);
+        if (!match || file.size > 2*1024*1024) throw Error();
+        const header = new DataView(await file.slice(0,24).arrayBuffer());
+        if (header.getUint32(0) !== 0x89504e47 || header.getUint32(16) !== 512 ||
+            header.getUint32(20) !== 512) throw Error();
+        const bitmap = await createImageBitmap(file);
+        const ctx = packCanvas();
+        try {
+          if (bitmap.width !== 512 || bitmap.height !== 512) throw Error();
+          ctx.drawImage(bitmap, 0, 0);
+        } finally { bitmap.close(); }
+        const bytes = ctx.getImageData(0,0,512,512).data;
+        const art = new Uint16Array(512*512);
+        for (let i = 0; i < art.length; ++i) {
+          const j = i*4;
+          if (bytes[j+3] >= 128)
+            art[i] = 32768 | (bytes[j] >> 3) | ((bytes[j+1] >> 3) << 5) | ((bytes[j+2] >> 3) << 10);
+        }
+        pack.set(match[1].toLowerCase(), art);
+      }
+      replacements = pack;
+      Module['reloadPack'] = true;
+      if (!Number(lod.value)) lod.value = '2';
+      filters[1].checked = false;
+      updateVideo();
+      packStatus.textContent = pack.size + ' HD pages loaded for this tab. Waiting for a match.';
+    } catch {
+      packStatus.textContent = 'Choose up to 32 exported 512×512 PNGs with their original names. Pack unchanged.';
+    } finally {
+      packFiles.value = '';
+      packFiles.disabled = byId('clearPack').disabled = false;
+    }
+  };
+  byId('clearPack').onclick = () => {
+    replacements.clear();
+    Module['reloadPack'] = true;
+    packStatus.textContent = 'Custom pack removed.';
+  };
   let runningScale, revision, previewTimer;
   Module['liveVideo'] = true;
   function setVideo(value) {
+    lod.value = [1,2,3].includes(value.lod) ? String(value.lod) : "0";
     scale.value = [2, 3, 4].includes(value.scale) ? String(value.scale) : '1';
     for (const el of levels) el.value = Number.isFinite(value[el.id]) ? value[el.id] : 100;
     color.value = ['soft', 'vivid'].includes(value.color) ? value.color : 'standard';
@@ -194,7 +313,11 @@ function pickDisc(retry) {
   function updateVideo(failed = false) {
     const size = Number(scale.value);
     const flags = filters.reduce((bits, el, i) => bits | (Number(el.checked) << i), 0);
-    Module['videoFlags'] = flags;
+    const detail = Number(lod.value);
+    Module['videoFlags'] = flags | (size > 1 && !filters[1].checked ? detail << 6 : 0);
+    byId('detailNote').textContent = detail && (size === 1 || filters[1].checked)
+      ? 'HD paused. Choose 2× or higher and turn off bilinear filtering.'
+      : 'Generate sharper edges locally on visible indexed textures. Longer range can cost speed. Object draw distance stays the same.';
     Module['requestedScale'] = size;
     Module['adaptiveAudio'] = adaptiveAudio.checked;
     edge.disabled = filters[0].checked;
@@ -202,7 +325,7 @@ function pickDisc(retry) {
     canvas.classList.toggle('edge', edge.checked);
     canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
     const tone = {standard: '', vivid: 'contrast(1.08) saturate(1.2)', soft: 'contrast(.94) saturate(.85)'};
-    const values = {scale: size, flags, edge: edge.checked, color: color.value,
+    const values = {scale: size, lod: detail, flags, edge: edge.checked, color: color.value,
       showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked, scanlines: scanlines.checked};
     const picture = [tone[color.value]];
     for (const el of levels) {
@@ -235,7 +358,7 @@ function pickDisc(retry) {
     if (saved.edge === undefined) saved.edge = localStorage.getItem('r4.edge') === '1';
     setVideo(saved);
   } catch { setVideo({}); }
-  for (const control of [scale, color, showMeter, adaptiveAudio, scanlines, edge, ...filters])
+  for (const control of [lod, scale, color, showMeter, adaptiveAudio, scanlines, edge, ...filters])
     control.onchange = () => updateVideo();
   for (const el of levels) el.oninput = () => updateVideo();
   for (const [id, [factor, bits, smooth]] of Object.entries(presets)) {

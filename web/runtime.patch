@@ -95,7 +95,7 @@
 +#endif
  }
 
-@@ -5301,5 +5337,32 @@
+@@ -5301,5 +5337,34 @@
  static void netplay_hold_last_present_tick(void);
 
 +extern "C" void web_scanout15(const GpuDisplayInfo*, uint32_t*, uint32_t, uint32_t);
@@ -103,7 +103,9 @@
 +static bool web_every_frame, web_compare;
 +static int web_last_nearest = -1;
 +static int web_source_w, web_source_h, web_active_scale, web_movie;
++extern "C" void web_detail_frame(unsigned, int);
 +static void web_apply_filters(int settings) {
++    web_detail_frame((settings >> 6) & 3, settings & 2048);
 +    web_every_frame = (settings & 8) != 0;
 +    s_drc.elastic = (settings & 16) != 0;
 +    web_compare = (settings & 32) != 0;
@@ -128,13 +130,13 @@
 +    ++web_presents;
      uint64_t now;
      uint32_t gap;
-@@ -7063,4 +7126,5 @@
+@@ -7063,4 +7128,5 @@
      }
 
 +    WebDrawScope draw_scope;
      /* ---- Display from our VRAM ---- */
      probe_reached = 1;
-@@ -7109,4 +7173,16 @@
+@@ -7109,4 +7175,16 @@
              return ep;
          }
 +        // Under sustained display pressure omit at most one out of three
@@ -151,14 +153,14 @@
 +        } else skip_phase = 0;
          s_disabled_frame_presented = false;
          s_force_present_after_load = false;
-@@ -7235,5 +7311,5 @@
+@@ -7235,5 +7313,5 @@
              active_scale = 1;
          else
 -            active_scale = (g_video_scale > 1 && !di.depth24) ? g_video_scale : 1;
 +            active_scale = (g_video_scale > 1 && !di.depth24 && !web_compare) ? g_video_scale : 1;
 
          if (wide_present) {
-@@ -7281,9 +7357,5 @@
+@@ -7281,9 +7359,5 @@
                  depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
              } else {
 -                for (uint32_t y = 0; y < h; y++) {
@@ -169,7 +171,7 @@
 +                web_scanout15(&di, sdl_pixel_buf, present_w, h);
              }
          }
-@@ -7356,4 +7428,8 @@
+@@ -7356,4 +7430,8 @@
      int src_w = (int)present_w * active_scale;
      int src_h = (int)present_h * active_scale;
 +    web_source_w = src_w;
@@ -178,7 +180,7 @@
 +    web_movie = depth24_frame;
      if (local_viewport_crop_applied && src_w >= 2)
          src_w /= 2;
-@@ -7418,11 +7494,10 @@
+@@ -7418,11 +7496,10 @@
       * into the pad/unwritten row. Restore AA scale mode for 15-bit frames. */
      {
 -        static int s_sw_scale_nearest = -1;
@@ -193,7 +195,7 @@
 +            web_last_nearest = want_nearest;
          }
      }
-@@ -7529,5 +7604,147 @@
+@@ -7529,5 +7606,149 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -299,7 +301,7 @@
 +    start = now;
 +}
 +static void web_present_frame(void);
- static void sdl_vblank_present(void) {
++static void sdl_vblank_present(void) {
 +    // Queue at a frame boundary, never re-enter Wasm during an Asyncify wait.
 +    const int request = EM_ASM_INT({ return Module['states'].take(); });
 +    if (request) {
@@ -308,11 +310,13 @@
 +            psx_frontend_on_savestate_notify(request < 0, slot, 0);
 +    }
 +    const int video = EM_ASM_INT({
-+        return Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0) |
++        const reload = Module['reloadPack'];
++        Module['reloadPack'] = false;
++        return (reload ? 2048 : 0) | Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0) |
 +               (Module['compareNative'] ? 32 : 0) | (Module['requestedScale'] << 8);
 +    });
 +    web_apply_filters(video);
-+    const int requested = video >> 8;
++    const int requested = (video >> 8) & 7;
 +    if (requested >= 1 && requested <= SW_MAX_INTERNAL_SCALE && requested != g_video_scale)
 +        web_resize(requested);
 +    if (web_every_frame) web_reduce_presents = false;
@@ -337,11 +341,11 @@
 +}
 +static void web_present_frame(void) {
 +#else
-+static void sdl_vblank_present(void) {
+ static void sdl_vblank_present(void) {
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -11327,4 +11544,7 @@
+@@ -11327,4 +11548,7 @@
                  extern int g_idle_skip_enabled;
                  const char *idle_env = std::getenv("PSX_IDLE_SKIP");
 +                // Opt in per launch. The scheduler still guards event boundaries.
@@ -349,26 +353,26 @@
 +                    idle_env = "1";
                  g_idle_skip_enabled = idle_env
                      ? (idle_env[0] == '1' ? 1 : 0)
-@@ -12182,4 +12402,5 @@
+@@ -12182,4 +12406,5 @@
      };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-@@ -12191,4 +12412,5 @@
+@@ -12191,4 +12416,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13256,4 +13478,6 @@
+@@ -13256,4 +13482,6 @@
       * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
       * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
 +    // Allocate the matching render targets once, after disc selection.
 +    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
      if (g_video_scale < 1) g_video_scale = 1;
      if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
-@@ -13283,5 +13507,8 @@
+@@ -13283,5 +13511,8 @@
      const int requested_scale = g_video_scale;
      g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
 -    gr_set_texture_filter(g_video_texfilter);
@@ -378,14 +382,14 @@
 +    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
      /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
       * with both off every setter below leaves the tracking caches disabled and
-@@ -13605,5 +13832,5 @@
+@@ -13605,5 +13836,5 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -13617,4 +13844,9 @@
+@@ -13617,4 +13848,9 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // Recover from short production stalls before the queue empties.
@@ -395,7 +399,7 @@
 +                cfg.slew_pp_per_s = 3.0;
                  if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
              }
-@@ -13634,5 +13866,7 @@
+@@ -13634,5 +13870,7 @@
  #endif
 
 -    Uint32 win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
@@ -404,7 +408,7 @@
 +    Uint32 win_flags = SDL_WINDOW_SHOWN;
      if (g_video_renderer == 1) {
          configure_core_gl_context_attributes();
-@@ -13650,6 +13884,9 @@
+@@ -13650,6 +13888,9 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
 -    int game_w = g_video_win_w, game_h = 0;
@@ -416,7 +420,7 @@
 +    int game_w = g_video_win_w, game_h = 480 * g_video_scale;
      sdl_window = SDL_CreateWindow(
          window_title.c_str(),
-@@ -14077,4 +14314,11 @@
+@@ -14077,4 +14318,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
@@ -565,7 +569,6 @@
 -
 -    /* Mask bit check */
 -    if (g_mask_check_bit && (t->buf[idx] & 0x8000)) return;
--
 +/* Clip once per flat span. Only canonical VRAM participates in tracking.
 + * Preserve the original pixel order for mask tests and blended draws. */
 +static inline void web_flat_span(const RTarget *t, int y, int start, int end,
@@ -595,7 +598,7 @@
 +    }
 +    if (t->buf == g_vram) gpu_vram_dirty_mark_row((uint32_t)y);
 +}
-+
+
 +static inline uint16_t web_modulate(uint16_t texel, int mod_r, int mod_g,
 +                                    int mod_b, int raw_texture) {
      /* Color modulation: multiply texel by vertex color unless raw texture */
@@ -628,14 +631,15 @@
 +    uint16_t color = web_modulate(texel, mod_r, mod_g, mod_b, raw_texture);
 
      /* Semi-transparency: for textured primitives, only blend if texel has bit 15 */
-@@ -368,4 +404,6 @@
-     }
+@@ -369,4 +405,7 @@
  }
-+
-+#include "hires.h"
 
++#include "detail.h"
++#include "hires.h"
++
  /* Per-prim uv sampling bounds (inclusive), Beetle-PSX model: bilinear
-@@ -414,5 +452,6 @@
+  * neighbours clamp to the prim's own texture rect so they never blend in
+@@ -414,5 +453,6 @@
      uint16_t c11 = bl_fetch(iu + su, iv + sv, texpage, clut_x, clut_y);
 
 -    int w00 = (c00 ? 1 : 0) * (256 - fx) * (256 - fy);
@@ -643,7 +647,7 @@
 +    int w00 = (256 - fx) * (256 - fy);
      int w10 = (c10 ? 1 : 0) * fx * (256 - fy);
      int w01 = (c01 ? 1 : 0) * (256 - fx) * fy;
-@@ -420,4 +459,17 @@
+@@ -420,4 +460,17 @@
      int opac = w00 + w10 + w01 + w11;
 
 +    /* Fully covered neighbourhoods need no opacity renormalisation.
@@ -661,7 +665,7 @@
 +    }
      int r = ((c00 & 0x1F) * w00 + (c10 & 0x1F) * w10
             + (c01 & 0x1F) * w01 + (c11 & 0x1F) * w11) / opac;
-@@ -479,28 +531,25 @@
+@@ -479,28 +532,25 @@
  /* ------------------------------------------------------------------ */
 
 +static void hr_rebuild_from_vram(void);
@@ -673,20 +677,13 @@
 -    if (g_hr) { free(g_hr); g_hr = NULL; }
 -    /* Wide compositor surfaces are scale-sized; drop them so they re-allocate
 -     * at the new scale on next use (gpu re-configures native-wide after this). */
+-    wide_free_all();
+-
+-    g_scale = scale;
 +    /* Keep the last working mirror if a live resize runs out of memory.
 +     * Seed the new one with the existing textures and display buffers. */
 +    uint16_t *next = NULL;
-+    if (scale > 1) {
-+        next = (uint16_t *)calloc((size_t)VRAM_WIDTH * VRAM_HEIGHT * scale * scale,
-+                                  sizeof(uint16_t));
-+        if (!next) return;
-+    }
-+    free(g_hr);
-+    g_hr = next;
-     wide_free_all();
--
-     g_scale = scale;
--    if (scale > 1) {
+     if (scale > 1) {
 -        g_hr_w = VRAM_WIDTH * scale;
 -        g_hr_h = VRAM_HEIGHT * scale;
 -        g_hr = (uint16_t *)calloc((size_t)g_hr_w * (size_t)g_hr_h, sizeof(uint16_t));
@@ -699,13 +696,20 @@
 -    } else {
 -        g_hr_w = VRAM_WIDTH;
 -        g_hr_h = VRAM_HEIGHT;
--    }
++        next = (uint16_t *)calloc((size_t)VRAM_WIDTH * VRAM_HEIGHT * scale * scale,
++                                  sizeof(uint16_t));
++        if (!next) return;
+     }
++    free(g_hr);
++    g_hr = next;
++    wide_free_all();
++    g_scale = scale;
 +    g_hr_w = VRAM_WIDTH * scale;
 +    g_hr_h = VRAM_HEIGHT * scale;
 +    if (g_hr) hr_rebuild_from_vram();
  }
 
-@@ -618,7 +667,9 @@
+@@ -618,7 +668,9 @@
          int py = (y0 + row) % g_hr_h;
          uint16_t *dst = g_hr + (size_t)py * g_hr_w;
 -        for (int col = 0; col < W; col++) {
@@ -718,7 +722,7 @@
 +            left -= count;
          }
      }
-@@ -652,4 +703,20 @@
+@@ -652,4 +704,20 @@
      /* Hi-res scratch: one native row's worth of source super-rows. */
      int s = g_scale;
 +    /* Horizontal overlap needs memmove. Keep vertical overlap in the
@@ -739,7 +743,7 @@
 +    }
      uint16_t *hr_rows = NULL;
      if (g_hr) hr_rows = (uint16_t *)malloc((size_t)w * s * s * sizeof(uint16_t));
-@@ -725,9 +792,11 @@
+@@ -725,9 +793,11 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -754,7 +758,7 @@
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          if (xa > xb) { int tt = xa; xa = xb; xb = tt; }
-@@ -736,7 +805,5 @@
+@@ -736,7 +806,5 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 -        for (int x = sx; x < ex; x++) {
@@ -763,7 +767,7 @@
 +        web_flat_span(t, y, sx, ex, color);
      }
  }
-@@ -796,6 +863,8 @@
+@@ -796,6 +864,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -774,14 +778,14 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -812,5 +881,5 @@
+@@ -812,5 +882,5 @@
          /* Interpolate X along edges */
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          /* Interpolate colors along edges (in 5-bit space) */
-@@ -842,4 +911,11 @@
+@@ -842,4 +912,11 @@
          int span = xb - xa;
 
 +#ifdef __wasm_simd128__
@@ -793,7 +797,14 @@
 +#endif
          for (int x = sx; x < ex; x++) {
              /* Interpolate color across the scanline */
-@@ -922,6 +998,8 @@
+@@ -899,4 +976,6 @@
+                                      int perspective,
+                                      float q0, float q1, float q2) {
++    const uint16_t *hd = web_detail(t, texpage, clut_x, clut_y,
++        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2);
+     /* Sort by Y, keeping UV in sync */
+     if (y0 > y1) {
+@@ -922,6 +1001,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -804,28 +815,43 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -937,5 +1015,5 @@
+@@ -937,5 +1018,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -976,4 +1054,13 @@
+@@ -976,4 +1057,13 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
 +        if (t->buf == g_hr && !g_mask_check_bit && !g_semi_trans_enabled &&
 +            !perspective && !g_texture_filter &&
 +            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
-+            sx = web_texture_span(t->buf + y*t->w, sx, ex, xa, span,
++            sx = web_texture_span(hd, t->buf + y*t->w, sx, ex, xa, span,
 +                                  ua, va, ub, vb, texpage, clut_x, clut_y, g_raw_texture,
 +                                  g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b);
 +        }
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -1089,6 +1176,8 @@
+@@ -994,5 +1084,6 @@
+                 put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
+             } else {
+-                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
++                uint16_t texel = hd ? hd[(((int)(fv*2)&511)<<9) | ((int)(fu*2)&511)]
++                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
+                                              texpage, clut_x, clut_y);
+                 put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
+@@ -1063,4 +1154,6 @@
+                                             int perspective,
+                                             float q0, float q1, float q2) {
++    const uint16_t *hd = web_detail(t, texpage, clut_x, clut_y,
++        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2);
+     /* Sort by Y, keeping UV and color modulation in sync */
+     if (y0 > y1) {
+@@ -1089,6 +1182,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -836,28 +862,36 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -1104,5 +1193,5 @@
+@@ -1104,5 +1199,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -1155,4 +1244,13 @@
+@@ -1155,4 +1250,13 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
 +        if (t->buf == g_hr && !g_mask_check_bit && !g_semi_trans_enabled &&
 +            !perspective && !g_texture_filter &&
 +            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
-+            sx = web_texture_span(t->buf + y*t->w, sx, ex, xa, span,
++            sx = web_texture_span(hd, t->buf + y*t->w, sx, ex, xa, span,
 +                                  ua, va, ub, vb, texpage, clut_x, clut_y, raw_texture,
 +                                  ra, ga, ba, rb, gb, bb);
 +        }
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -1254,7 +1352,5 @@
+@@ -1179,5 +1283,6 @@
+                 put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
+             } else {
+-                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
++                uint16_t texel = hd ? hd[(((int)(fv*2)&511)<<9) | ((int)(fu*2)&511)]
++                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
+                                              texpage, clut_x, clut_y);
+                 put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
+@@ -1254,7 +1359,5 @@
          int ex = min_i(x + w - 1, t->cx2);
 
 -        for (int px = sx; px <= ex; px++) {
@@ -866,7 +900,7 @@
 +        web_flat_span(t, py, sx, ex + 1, color);
      }
  }
-@@ -1304,4 +1400,49 @@
+@@ -1304,4 +1407,49 @@
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage) {
 +    /* Native and mirror are distinct. A nearest sprite therefore has one
@@ -916,7 +950,7 @@
 +    }
      int s = t->s;
      for (int row = 0; row < h; row++) {
-@@ -1396,4 +1537,8 @@
+@@ -1396,4 +1544,8 @@
      int du = u1 - u0;
      int dv = v1 - v0;
 +    if (t->buf == g_hr && t->s > 1 && !g_texture_filter) {
@@ -925,7 +959,7 @@
 +    }
 
      for (int row = 0; row < h; row++) {
-@@ -1614,7 +1759,28 @@
+@@ -1614,7 +1766,28 @@
      }
 
 -    /* Contiguous non-wrapping rect, no HR: memcpy each row. */
@@ -955,7 +989,7 @@
 +    }
      if (!g_hr && x + w <= VRAM_WIDTH && y + h <= VRAM_HEIGHT) {
          for (int row = 0; row < h; row++) {
-@@ -1639,7 +1805,7 @@
+@@ -1639,7 +1812,7 @@
                  int bx = px * s, by = py * s;
                  for (int dy = 0; dy < s; dy++) {
 -                    uint16_t *dst = g_hr + (size_t)((by + dy) % g_hr_h) * g_hr_w;
@@ -965,14 +999,13 @@
 +                        dst[bx + dx] = pixel;
                  }
              }
-@@ -1729,9 +1895,21 @@
+@@ -1729,9 +1902,21 @@
          uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
 
 -        for (int col = 0; col < out_w; col++) {
 -            int vx = (hx + col) % g_hr_w;
 -            dst[col] = rgb555_to_argb(src[vx]);
 -            count++;
--        }
 +        /* Split only at the VRAM boundary. Contiguous runs let Wasm SIMD
 +         * convert RGB555 without a variable division for every pixel. */
 +        int col = 0, vx = hx % g_hr_w;
@@ -988,7 +1021,7 @@
 +                dst[col+i] = rgb555_to_argb(src[vx+i]);
 +            col += n;
 +            vx = 0;
-+        }
+         }
 +        count += out_w;
      }
 

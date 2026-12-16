@@ -146,7 +146,7 @@ static inline WebInt4 web_texels(WebInt4 u, WebInt4 v, uint16_t page, uint16_t c
 
 // WebAssembly has no gather instruction. Interpolate coordinates in parallel,
 // fetch each palette/direct texel, then modulate and pack four lanes together.
-static inline int web_texture_span(uint16_t *line, int x, int end, int xa, int span,
+static inline int web_texture_span(const uint16_t *hd, uint16_t *line, int x, int end, int xa, int span,
                                    float ua, float va, float ub, float vb,
                                    uint16_t page, uint16_t cx, uint16_t cy, int raw,
                                    float ra, float ga, float ba, float rb, float gb, float bb) {
@@ -154,9 +154,14 @@ static inline int web_texture_span(uint16_t *line, int x, int end, int xa, int s
                                 rb == 16 && gb == 16 && bb == 16);
     for (; x+4 <= end; x += 4) {
         WebFloat4 t = web_span_fraction(x-xa, span);
-        WebInt4 u = web_trunc(ua + (ub-ua)*t) & 255;
-        WebInt4 v = web_trunc(va + (vb-va)*t) & 255;
-        WebInt4 tex = web_texels(u, v, page, cx, cy);
+        WebFloat4 fu = ua + (ub-ua)*t, fv = va + (vb-va)*t;
+        WebInt4 tex;
+        if (hd) {
+            WebInt4 offsets = ((web_trunc(fv*2) & 511) << 9) | (web_trunc(fu*2) & 511);
+            tex = web_gather(hd, offsets);
+        } else {
+            tex = web_texels(web_trunc(fu) & 255, web_trunc(fv) & 255, page, cx, cy);
+        }
         WebInt4 pixel = tex & 0x7fff;
         if (!neutral) {
             WebInt4 r = web_trunc(ra + (rb-ra)*t);
