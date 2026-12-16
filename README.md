@@ -1,19 +1,21 @@
 # Ridge Racer Type 4 · Web 2.0
 
-An unofficial browser port for players with their own US PlayStation disc
-image. This release contains the browser runtime source and local build
-tools. Each player builds once on Linux and plays in a desktop browser.
-The original disc, game executable and compiled game are excluded.
+**[Play in your browser](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)**
+
+Click **Choose disc files** and select the matching US BIN and CUE together.
+The website supplies the player and OpenBIOS. Game files stay in your tab.
+No installation, Codespace or personal build is required.
+
+The hosted player interprets game instructions locally. For better performance
+you can optionally [open a personal recompiled build](https://r4-web-launcher-97.bluishcypress64.chatgpt.site/personal.html).
+Both modes require your own disc. This unofficial project excludes the disc,
+game executable and compiled game.
 
 **[Get the web release](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/releases/tag/v2.0.0)** ·
 **[First launch and troubleshooting](web/README.md)** ·
 **[Report a problem](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/issues)**
 
-**Already have a personal browser build?** [Open the MacBook launcher](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
-and follow the [browser-only instructions](web/README.md#macbooks--no-terminal-or-installation).
-You need the matching JS, WASM and data files plus your own disc.
-
-## First launch
+## Optional personal build
 
 Use a Linux machine with an activated Emscripten SDK and the
 [required tools](web/README.md). Clone the release with Git.

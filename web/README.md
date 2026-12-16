@@ -7,28 +7,26 @@ Use a fresh checkout so existing generated code and saves stay intact.
 ## MacBooks · no Terminal or installation
 
 [Open the browser launcher](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
-in an up-to-date desktop browser. Use Chrome if it is already available.
-Use a trusted personal Web 2.0 build for live scaling. Opening the new
-launcher with an older build keeps its original renderer and scale limits.
-The public source ZIP and a BIN/CUE alone cannot start it.
+in an up-to-date desktop browser. Wait for **Load your disc**.
+Click **Choose disc files**, then Command-click your US BIN and CUE in the
+same dialog. Keep the BIN filename exactly as it appears inside the CUE.
+You can also drag both files onto the launcher together.
 
-1. If you already built in Codespaces, use its Explorer to download
-   `index.js`, `index.wasm` and `index.data` from the same build folder
-   (for example, `build-web-optimized/`). Keep the exact names in Finder.
-   You can stop the Codespace after downloading.
-2. On the launcher page, choose those three files together with Command-click.
-   The JS runs as code. Only choose files you built or trust.
-3. Start with **Graphics → Crisp** on an 8 GB Mac. Try **Balanced** for
-   2× rendering and check speed during a race. Close other game tabs.
-4. Choose your own matching US BIN and CUE together. Use the on-screen
-   Fullscreen and Controls buttons if macOS reserves the function keys.
+The default player interprets game code directly from your local disc.
+No index files, installation or Codespace are required. Start with the
+Performance preset. Interpreted gameplay may be slower than a personal build.
+
+If you already have a recompiled player, choose **Use a personal build**
+or [open the optional file loader](https://r4-web-launcher-97.bluishcypress64.chatgpt.site/personal.html).
+Only this mode asks for a matching trusted set of `index.js`, `index.wasm`
+and `index.data` before choosing your disc.
 
 The launcher reads selected files in your browser. Reopen the same link
 in the same browser profile for saves. Saves from a Codespace URL stay
 on that origin. Do not clear its data. A managed browser can restrict
 file selection, WebAssembly or storage. Follow your device policy.
 
-## First build
+## Optional personal build
 
 Install Git, Bash, a C++20 compiler, Make, CMake 3.20+, GNU patch and
 Python 3.11+. On Ubuntu 24.04 run the following in a terminal.
@@ -74,8 +72,8 @@ sessions use `bash web/play.sh --serve` from the same folder.
    This uses the Codespace's Emscripten SDK. It can find an activated SDK or
    one in `~/emsdk` or `../emsdk`. The task only runs when you select it.
 3. Wait for **Ready**. Download the three files from the folder printed by
-   the task, usually `build-web-optimized/` or `build/web/`. Open them in the
-   launcher together. If you already serve that folder on port 8080, keep
+   the task, usually `build-web-optimized/` or `build/web/`. Open them together via
+   **Use a personal build**. If you already serve that folder on port 8080, keep
    the existing port and hard-refresh the game tab to keep access to saves.
 
 ## Rebuild or recover
@@ -108,6 +106,32 @@ When serving the compiled page, keep `index.html`, `sunset.webp`, `index.js`,
 own page and cover image.
 The data package contains OpenBIOS and `game.toml`. Retain the OpenBIOS
 license when distributing the build. Keep disc images out of the build tree.
+
+## Building the hosted player
+
+For maintainers only. In a fresh checkout with the prerequisites above,
+initialize submodules, build the BIOS compiler and generate OpenBIOS.
+No game files are needed. Use the Emscripten ports directory from your
+active SDK (set `EM_PORTS` to its absolute path if needed).
+
+```sh
+git submodule update --init --recursive
+cmake -S psxrecomp/recompiler -B build/tools -DCMAKE_BUILD_TYPE=Release -DPSXRECOMP_ENABLE_CHD=OFF
+cmake --build build/tools --target psxrecomp-bios --parallel 2
+PSXRECOMP_BIOS_BUILD="$PWD/build/tools" bash psxrecomp/tools/regen_bios.sh --config bios/OpenBIOS.toml
+mkdir -p bios-generated
+ln -s ../psxrecomp/generated/OpenBIOS_{full,dispatch}.c bios-generated/
+emcmake cmake -S . -B build/disc -DR4_DISC_ONLY=ON -DPSXRECOMP_BIOS_STEMS=OpenBIOS -DCMAKE_BUILD_TYPE=Release
+cmake --build build/disc --target psx-runtime --parallel 2
+python3 web/stage-disc.py build/disc build/hosted "$EM_PORTS"
+```
+
+Run `python3 web/test-disc-only.py build/hosted` with Chromium, Playwright,
+Pillow and pycdlib installed to test a synthetic disc. Publish only the
+staged files from `build/hosted`. The staging
+script checks the generated source manifest, BIOS registry and preload, and
+copies the license notices. Keep the noncommercial license terms in mind.
+Never stage the output of a personal game build.
 
 ## Maintaining the port
 
