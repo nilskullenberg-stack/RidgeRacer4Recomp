@@ -35,6 +35,25 @@ target_compile_definitions(psx-runtime PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 
 if(EMSCRIPTEN)
   set_target_properties(psx-runtime PROPERTIES OUTPUT_NAME index SUFFIX ".html")
+  # Limit the substitutions to generated game shards. The runtime, BIOS and
+  # dispatch table retain their original helper definitions and entry points.
+  if(GAME_FULL)
+    set_property(SOURCE ${GAME_FULL} APPEND PROPERTY COMPILE_OPTIONS
+      "-include" "${CMAKE_CURRENT_SOURCE_DIR}/web/compiled-cpu.h")
+  endif()
+  # Embed the configured revision in Wasm so the player can identify a stale
+  # build even when index.html is current. Source archives have no Git metadata.
+  set(web_revision "local")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+    execute_process(COMMAND git rev-parse --short=7 HEAD
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(revision MATCHES "^[0-9a-f]+$")
+      set(web_revision "${revision}")
+    endif()
+  endif()
+  set_property(SOURCE "${web_runtime}/src/main.cpp" APPEND PROPERTY
+    COMPILE_DEFINITIONS "WEB_REVISION=\"${web_revision}\"")
   target_include_directories(psx-runtime PRIVATE "${PSXRECOMP_ROOT}/runtime/src")
   target_compile_options(psx-runtime PRIVATE -mbulk-memory -msimd128 -sUSE_SDL=2 $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
   target_link_options(psx-runtime PRIVATE

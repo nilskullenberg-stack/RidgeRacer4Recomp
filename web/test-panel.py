@@ -104,12 +104,17 @@ def check_panel(page):
     assert page.evaluate("Module.videoScale()") == 2
     assert page.evaluate("Module.videoFlags") == 7
     page.click("#graphics")
+    page.evaluate("Module.activeVideo('abc1234', 1)")
+    note = page.locator("#videoNote")
+    assert "Still at 1×" in note.inner_text() and "Build abc1234" in note.inner_text()
+    page.evaluate("Module.activeVideo('abc1234', 2)")
+    assert "Active resolution · 2×" in note.inner_text()
     page.check("#allFrames")
     assert page.evaluate("Module.videoFlags") == 15
     assert all(page.evaluate("Module.reportFrame(36, .60, 5, 400, 0, 45, 22, 5, .8, 0)") == 0
                for _ in range(3))
     page.click("#performance")
-    assert "reload" in page.locator("#videoNote").inner_text()
+    assert "reload for 1×" in note.inner_text() and "Build abc1234" in note.inner_text()
     page.reload()
     assert page.evaluate("Module.videoScale()") == 1
     assert page.evaluate("Module.videoFlags") == 1

@@ -294,21 +294,24 @@
 +    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
      if (g_video_scale < 1) g_video_scale = 1;
      if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
-@@ -13283,5 +13461,5 @@
+@@ -13283,5 +13461,8 @@
      const int requested_scale = g_video_scale;
      g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
 -    gr_set_texture_filter(g_video_texfilter);
++    EM_ASM({
++        Module['activeVideo'](UTF8ToString($0), $1);
++    }, WEB_REVISION, g_video_scale);
 +    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
      /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
       * with both off every setter below leaves the tracking caches disabled and
-@@ -13605,5 +13783,5 @@
+@@ -13605,5 +13786,5 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -13617,4 +13795,9 @@
+@@ -13617,4 +13798,9 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // Recover from short production stalls before the queue empties.
@@ -318,7 +321,7 @@
 +                cfg.slew_pp_per_s = 3.0;
                  if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
              }
-@@ -13650,4 +13833,8 @@
+@@ -13650,4 +13836,8 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
 +    // Let the browser scale to the viewport instead of asking SDL to
@@ -327,7 +330,7 @@
 +    g_video_win_w_explicit = true;
      int game_w = g_video_win_w, game_h = 0;
      clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
-@@ -14077,4 +14264,11 @@
+@@ -14077,4 +14267,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
@@ -339,6 +342,74 @@
 +        EM_ASM({ Module['states'].ready($0); }, psx_hle_scheduler_enabled());
          psx_rewind_set_enabled(g_rewind_enabled);
          psx_rewind_set_depth((uint32_t)g_rewind_depth);
+--- a/src/interrupts.c
++++ b/src/interrupts.c
+@@ -1090,9 +1090,18 @@
+ }
+
++/* Keep the large setjmp frame and its Emscripten exception handling off the
++ * ordinary polling path. Only delivery needs the stack and recovery point. */
++static __attribute__((noinline)) void web_check_irq_slow(
++    CPUState *cpu, uint32_t sw_pending, int np_present_after_irq);
++
+ void psx_check_interrupts(CPUState* cpu) {
+     psx_cyc_batch_flush();
+     extern int g_ls_suppress_record;
+     extern int psx_netplay_active(void);
++#if defined(PSX_HAS_RECOMP_NET)
+     const int np_active = psx_netplay_active();
++#else
++    const int np_active = 0;
++#endif
+     /* Publish this edge's resume PC BEFORE deferred present flush. The MotK
+      * CDA0 gate reads s_last_interrupt_check_pc; leaving it at the previous
+@@ -1155,5 +1164,5 @@
+      * across peers. Edge PC + I_STAT are guest-deterministic; the wait
+      * ping-pong reaches B a few instructions later, so no starvation. */
+-    if (!in_exception && psx_netplay_active()) {
++    if (!in_exception && np_active) {
+         const uint32_t wait_a = 0x8006CD54u;
+         const uint32_t wait2_a = 0x800768C8u;
+@@ -1249,4 +1258,9 @@
+         PSX_CHECK_INTERRUPTS_RETURN();
+
++    web_check_irq_slow(cpu, sw_pending, np_present_after_irq);
++}
++
++static void web_check_irq_slow(CPUState *cpu, uint32_t sw_pending, int np_present_after_irq) {
++    extern int g_ls_suppress_record;
+     /* Mid path: unmasked IRQ already pending, ordinary compiled edge.
+      * MotK VLC / FMV spend most BB edges here (sticky CD/VBlank bits).
+--- a/src/memory.c
++++ b/src/memory.c
+@@ -963,4 +963,11 @@
+ extern void debug_server_trace_entryint_write(uint32_t phys, uint32_t old_val,
+                                               uint32_t new_val, uint8_t width);
++#ifdef PSX_NO_DEBUG_TOOLS
++/* These out-of-line debug_server stubs do nothing in release builds. Elide
++ * their argument reads as well, including the old value on every RAM store. */
++#define debug_server_trace_write_check(...) ((void)0)
++#define debug_server_trace_mmio_read(...) ((void)0)
++#define debug_server_trace_mmio_write(...) ((void)0)
++#endif
+ extern CPUState *debug_cpu_ptr;
+ extern uint32_t g_debug_last_store_pc;
+@@ -1619,6 +1626,6 @@
+      * BIOS card write routine, so stale mirror bytes at 0 corrupt the sector 63
+      * management write and leave the load menu stuck checking the card. */
+-    if (fntrace_is_game_started() &&
+-        phys < 0x10u && g_debug_last_store_pc == 0xBFC10A00u) return;
++    if (phys < 0x10u && g_debug_last_store_pc == 0xBFC10A00u &&
++        fntrace_is_game_started()) return;
+
+     /* BIOS helpers use RAM address zero as a tiny delay-loop scratch between
+@@ -1626,5 +1633,5 @@
+      * hardware / Beetle preserve Tomba 2's sector-63 card-management payload
+      * when it passes buffer=0 to _card_write. */
+-    if (fntrace_is_game_started() && phys == 0u) {
++    if (phys == 0u && fntrace_is_game_started()) {
+         switch (g_debug_last_store_pc) {
+         case 0xBFC04E90u:
 --- a/src/gpu.c
 +++ b/src/gpu.c
 @@ -3149,4 +3149,30 @@
