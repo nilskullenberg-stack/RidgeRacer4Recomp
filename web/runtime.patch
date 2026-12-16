@@ -159,7 +159,7 @@
 +                web_scanout15(&di, sdl_pixel_buf, present_w, h);
              }
          }
-@@ -7529,5 +7598,103 @@
+@@ -7529,5 +7598,107 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -173,7 +173,7 @@
 +static void web_report_frame(bool resumed) {
 +    const double now = emscripten_get_now();
 +    static double start;
-+    static uint64_t last_interpreted;
++    static uint64_t last_interpreted, last_idle;
 +    static unsigned frames;
 +    static uint64_t last_missing, last_dropped;
 +    if (!start || resumed) {
@@ -186,6 +186,7 @@
 +            last_missing = st.underrun_events;
 +            last_dropped = st.overflow_drops;
 +        }
++        last_idle = g_idle_skip_cycles;
 +        last_interpreted = g_dirty_ram_insns_run;
 +        web_decode_ms = web_wait_ms = web_draw_ms = 0;
 +        web_presents = 0;
@@ -215,10 +216,13 @@
 +    const double interpreted = g_dirty_ram_insns_run >= last_interpreted
 +        ? double(g_dirty_ram_insns_run - last_interpreted) / frames : 0;
 +    last_interpreted = g_dirty_ram_insns_run;
++    const double idle = g_idle_skip_enabled <= 0 ? -1.0 :
++        (g_idle_skip_cycles >= last_idle ? double(g_idle_skip_cycles - last_idle) / frames : 0);
++    last_idle = g_idle_skip_cycles;
 +    web_reduce_presents = EM_ASM_INT({
-+        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
++        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 +    }, web_presents * 1000.0 / elapsed, speed, fill, missing, dropped,
-+       web_max_pull_gap, work, draw, wait, web_skipped, interpreted, web_decode_ms / frames, g_video_scale);
++       web_max_pull_gap, work, draw, wait, web_skipped, interpreted, web_decode_ms / frames, g_video_scale, idle);
 +    web_skipped = 0;
 +    web_decode_ms = web_draw_ms = web_wait_ms = 0;
 +    web_max_pull_gap = 0;
@@ -263,40 +267,48 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -12182,4 +12349,5 @@
+@@ -11327,4 +11498,7 @@
+                 extern int g_idle_skip_enabled;
+                 const char *idle_env = std::getenv("PSX_IDLE_SKIP");
++                // Opt in per launch. The scheduler still guards event boundaries.
++                if (EM_ASM_INT({ return new URLSearchParams(location.search).get('idle') === '1'; }))
++                    idle_env = "1";
+                 g_idle_skip_enabled = idle_env
+                     ? (idle_env[0] == '1' ? 1 : 0)
+@@ -12182,4 +12356,5 @@
      };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-@@ -12191,4 +12359,5 @@
+@@ -12191,4 +12366,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13256,4 +13425,6 @@
+@@ -13256,4 +13432,6 @@
       * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
       * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
 +    // Allocate the matching render targets once, after disc selection.
 +    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
      if (g_video_scale < 1) g_video_scale = 1;
      if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
-@@ -13283,5 +13454,5 @@
+@@ -13283,5 +13461,5 @@
      const int requested_scale = g_video_scale;
      g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
 -    gr_set_texture_filter(g_video_texfilter);
 +    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
      /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
       * with both off every setter below leaves the tracking caches disabled and
-@@ -13605,5 +13776,5 @@
+@@ -13605,5 +13783,5 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -13617,4 +13788,9 @@
+@@ -13617,4 +13795,9 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // Recover from short production stalls before the queue empties.
@@ -306,7 +318,7 @@
 +                cfg.slew_pp_per_s = 3.0;
                  if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
              }
-@@ -13650,4 +13826,8 @@
+@@ -13650,4 +13833,8 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
 +    // Let the browser scale to the viewport instead of asking SDL to
@@ -315,7 +327,7 @@
 +    g_video_win_w_explicit = true;
      int game_w = g_video_win_w, game_h = 0;
      clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
-@@ -14077,4 +14257,11 @@
+@@ -14077,4 +14264,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
@@ -360,6 +372,103 @@
 +    }
  }
 
+@@ -5079,5 +5105,5 @@
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+     gp0_opcode_count[opcode]++;
+-    gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
++    /* Web has no GP0 debug server. Avoid the 104 MiB recorder and stack walks. */
+     extern void ws_bg_phase_note(uint32_t op);
+     ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
+@@ -5468,9 +5494,5 @@
+         gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
+         gp0_draw_count++;
+-        /* Record polyline header (variable-length body not captured;
+-         * just enough so per-frame stream shows the polyline existed). */
+         gp0_opcode_count[opcode]++;
+-        uint32_t hdr_only[1] = { val };
+-        gp0_ring_record(hdr_only, 1);
+         return;
+     }
+--- a/src/gpu_sw_renderer.c
++++ b/src/gpu_sw_renderer.c
+@@ -281,4 +281,22 @@
+ }
+
++/* Clip once per flat span. Only canonical VRAM participates in tracking.
++ * Preserve the original pixel order for mask tests and blended draws. */
++static inline void web_flat_span(const RTarget *t, int y, int start, int end,
++                                 uint16_t color) {
++    if ((unsigned)y >= (unsigned)t->h) return;
++    start = max_i(start, 0);
++    end = min_i(end, t->w);
++    if (start >= end) return;
++    if (g_mask_check_bit || g_semi_trans_enabled) {
++        for (int x = start; x < end; ++x) put_opaque(t, x, y, color);
++        return;
++    }
++    uint16_t *line = t->buf + y * t->w;
++    if (g_mask_set_bit) color |= 0x8000;
++    for (int x = start; x < end; ++x) line[x] = color;
++    if (t->buf == g_vram) gpu_vram_dirty_mark_row((uint32_t)y);
++}
++
+ /* Write a textured pixel — semi-trans only if texel bit 15 is set */
+ static inline void put_textured(const RTarget *t, int x, int y, uint16_t texel,
+@@ -298,5 +316,5 @@
+     /* Color modulation: multiply texel by vertex color unless raw texture */
+     uint16_t color;
+-    if (!raw_texture) {
++    if (!raw_texture && (mod_r != 16 || mod_g != 16 || mod_b != 16)) {
+         int tr = (texel >>  0) & 0x1F;
+         int tg = (texel >>  5) & 0x1F;
+@@ -736,7 +754,5 @@
+         int ex = min_i(xb, t->cx2 + 1);
+
+-        for (int x = sx; x < ex; x++) {
+-            put_opaque(t, x, y, color);
+-        }
++        web_flat_span(t, y, sx, ex, color);
+     }
+ }
+@@ -1254,7 +1270,5 @@
+         int ex = min_i(x + w - 1, t->cx2);
+
+-        for (int px = sx; px <= ex; px++) {
+-            put_opaque(t, px, py, color);
+-        }
++        web_flat_span(t, py, sx, ex + 1, color);
+     }
+ }
+@@ -1304,4 +1318,29 @@
+                                  uint16_t clut_x, uint16_t clut_y,
+                                  uint16_t texpage) {
++    /* Native nearest-neighbour sprites. Keep reads interleaved with writes
++     * because a texture page or its palette may alias the output. */
++    if (t->s == 1 && !g_texture_filter && !g_mask_check_bit &&
++        !g_semi_trans_enabled && (g_raw_texture ||
++        (g_mod_r == 16 && g_mod_g == 16 && g_mod_b == 16))) {
++        const int left = max_i(x, max_i(0, t->cx1));
++        const int right = min_i(x + w, min_i(t->w, t->cx2 + 1));
++        const int top = max_i(y, max_i(0, t->cy1));
++        const int bottom = min_i(y + h, min_i(t->h, t->cy2 + 1));
++        const uint16_t mask = g_mask_set_bit ? 0x8000 : 0;
++        for (int py = top; py < bottom; ++py) {
++            uint16_t *line = t->buf + py * t->w;
++            const int tv = (v + py - y) & 255;
++            int written = 0;
++            for (int px = left; px < right; ++px) {
++                const uint16_t texel = texel_fetch((u + px - x) & 255, tv,
++                                                   texpage, clut_x, clut_y);
++                if (!texel) continue;
++                line[px] = (texel & 0x7fff) | mask;
++                written = 1;
++            }
++            if (written && t->buf == g_vram) gpu_vram_dirty_mark_row((uint32_t)py);
++        }
++        return;
++    }
+     int s = t->s;
+     for (int row = 0; row < h; row++) {
 --- a/src/dirty_ram_interp.c
 +++ b/src/dirty_ram_interp.c
 @@ -1496,4 +1496,18 @@

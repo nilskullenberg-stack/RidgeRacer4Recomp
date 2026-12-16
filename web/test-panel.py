@@ -119,6 +119,10 @@ def check_panel(page):
     assert meter.inner_text() == "30.0 FPS · 100% speed"
     meter.click()
     assert "Underrun 2.5 ms" in meter.inner_text()
+    # The observed slow menu spent almost all its time outside presentation.
+    menu = "Module.reportFrame(24.3, .62, 0, 378.7, 0, 62, 25.1, 1, 1, 0, 246, 0, 1, 2345)"
+    assert all(page.evaluate(menu) == 0 for _ in range(5))
+    assert "Idle skip 2345 cycles/frame" in meter.inner_text()
     slow = "Module.reportFrame(36, 0.60, 5, 400, 0, 45, 22, 5, 0.8, 0, 12345)"
     assert page.evaluate(slow) == 0
     assert page.evaluate(slow) == 1
