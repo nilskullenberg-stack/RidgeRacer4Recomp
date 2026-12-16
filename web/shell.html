@@ -271,14 +271,17 @@ var Module = {
       return reducing = false;
     }
     if (reducing) {
-      if (!skipped || speed < baseline + 0.02 || (speed > 0.985 && wait > draw / 2 + 1)) {
+      if (!skipped || draw < 1.33 || speed < baseline + 0.02 || (speed > 0.985 && wait > draw / 2 + 1)) {
         reducing = false;
         cooldown = 5;
       }
     } else if (cooldown > 0) {
       cooldown--;
     } else {
-      slow = speed < 0.95 && draw >= 1 && work + draw >= 16 ? slow + 1 : 0;
+      // Dropping one in three presents can save at most draw / 3.
+      // Require a plausible 6% gain before sacrificing visible frames.
+      const useful = draw >= 2 && draw >= .18 * (work + draw);
+      slow = speed < 0.95 && useful && work + draw >= 16 ? slow + 1 : 0;
       if (slow >= 2) {
         baseline = speed;
         reducing = true;
@@ -287,7 +290,7 @@ var Module = {
     }
     return reducing;
   }
-  Module['reportFrame'] = (fps, speed, fill, missing, dropped, gap, work, draw, wait, skipped, interpreted = 0, decode = 0, scale = 1) => {
+  Module['reportFrame'] = (fps, speed, fill, missing, dropped, gap, work, draw, wait, skipped, interpreted = 0, decode = 0, scale = 1, idle = -1) => {
     summary = fps.toFixed(1) + ' FPS · ' + Math.round(speed * 100) + '% speed';
     details = fill < 0 ? '\nAudio stats unavailable' :
       '\nAudio queue ' + Math.round(fill) + ' ms' +
@@ -300,6 +303,7 @@ var Module = {
                  '\nVideo decode ' + decode.toFixed(1) + ' ms · ' + scale + '×' +
                  '\nSkipped presents ' + skipped +
                  '\nInterpreted ' + Math.round(interpreted) + ' insns/frame';
+      if (idle >= 0) details += '\nIdle skip ' + Math.round(idle) + ' cycles/frame';
     }
     const visible = document.getElementById('showMeter').checked;
     if (meter.hidden === visible) meter.hidden = !visible;

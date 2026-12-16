@@ -142,11 +142,22 @@ timings. **Interpreted** counts dirty-RAM interpreter instructions per guest
 frame. Compare readings before and after a slowdown. At 59.94 Hz the total
 budget is about 16.7 ms.
 
-After two slow samples with measurable presentation cost, the browser can
-omit one in three ordinary software presentations. Simulation, input and audio
+After two slow samples the browser can omit one in three ordinary software
+presentations if Draw costs at least 2 ms and 18% of Work plus Draw. Simulation, input and audio
 continue on every tick. The meter shows how many presentations were omitted
 in the last interval. The runtime backs off when speed does not improve or
 full cadence fits again. Append `?frameskip=0` to disable this for comparison.
+
+### Testing a CPU-heavy scene
+
+For builds containing the web idle option, append `?idle=1` to the page
+address before boot. This enables PSXRecomp's experimental polling loop
+optimization for this session. It recognizes repeated register states and
+advances guest devices to the next event boundary. The meter shows skipped
+guest cycles per simulated frame. A zero reading means no savings from this
+path in that sample. Compare the same scene for 30 seconds at 1× with
+and without the query. Watch Speed and Underrun. Remove the query and
+reload if timing, input or loading changes. The option defaults off.
 
 ## Graphics
 
@@ -221,3 +232,16 @@ New builds use 1,024 fractional phases for 32-tap stereo resampling. This
 adds 64 KiB of coefficient storage and keeps the tap count unchanged. Existing
 builds retain their compiled audio implementation. Run the native audio
 test above for a fixed-tone comparison and the simulated slowdown test.
+
+Check software rendering parity on Linux after configuring the web build.
+Both commands in the loop should emit the same digest. The timing on stderr
+covers a synthetic rectangle workload, separate from browser frame times.
+
+```sh
+for src in psxrecomp/runtime/src build/web/web-runtime/src; do
+  cc -O3 -I"$src" -Ipsxrecomp/runtime/src -Ipsxrecomp/runtime/include \
+    -ffunction-sections -fdata-sections web/test-render.c \
+    -Wl,--gc-sections -lm -o build/web/test-render || exit 1
+  build/web/test-render | sha256sum
+done
+```
