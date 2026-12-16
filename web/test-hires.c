@@ -1,0 +1,98 @@
+// Deterministic software-renderer comparison. Build against the original and
+// patched sources with the same Emscripten flags. No game files required.
+#include <stdio.h>
+#include <time.h>
+#include "gpu_sw_renderer.c"
+
+static uint16_t pixels[1024*512], input[1024*512];
+static uint32_t output[1280*960];
+int g_ws_bd_stretch_on, g_ws_bd_stretch_pct, g_psx_vram_dirty_tracking = 1;
+int psx_ws_prim_in_backdrop(void) { return 0; }
+static uint8_t dirty[512];
+void gpu_vram_dirty_mark_row_impl(uint32_t y) { dirty[y] = 1; }
+void gpu_vram_dirty_mark_all(void) { memset(dirty, 1, sizeof dirty); }
+void gpu_vram_dirty_mark_rect(int x, int y, int w, int h) {
+    (void)x; (void)w;
+    for (int i = 0; i < h; ++i) dirty[(y+i)&511] = 1;
+}
+
+static unsigned digest(const void *data, size_t n) {
+    const unsigned char *p = data;
+    unsigned hash = 2166136261u;
+    for (size_t i = 0; i < n; ++i) hash = (hash ^ p[i]) * 16777619u;
+    return hash;
+}
+
+static void compare(int s) {
+    sw_renderer_set_scale(s);
+    sw_vram_transfer_in(0, 0, 1024, 512, input);
+    memset(dirty, 0, sizeof dirty);
+    for (int i = 0; i < 96; ++i) {
+        int x = (i*173)%1000-30, y = (i*71)%420-15;
+        int w = (i*41)%107+1, h = (i*31)%51+1;
+        int page = ((i&3)<<7) | ((i*13)&31);
+        sw_set_texture_filter(i%5 == 2);
+        sw_set_texture_window(i%3 ? (i*13891)&0xfffff : 0);
+        sw_set_mask_bits(i&1, i%7 == 0);
+        sw_set_semi_transparency(i%5 == 1, i&3);
+        sw_set_draw_area(3, 5, 1019, 478);
+        sw_set_color_modulation(i*11&255, i*17&255, i*33&255, i%3 == 0);
+        sw_draw_textured_rect(x,y,w,h,235,247,1010,333,page);
+        sw_draw_textured_rect_scaled(x+3,y+18,w,h,237,47,
+            i%4 ? i : 237, i%3 ? 240-i : 47,1010,333,page);
+        if (i%11 == 0) sw_set_perspective_triangle(1,1.0f,0.75f,0.5f);
+        sw_draw_textured_triangle(x,y,180,90,x+2,y+h,30,10,x+w,y,1,190,998,250,page);
+        sw_draw_shaded_textured_triangle(x,y,2,1,0x445566,x+w,y,223,13,0xff0077,
+            x+w/2,y+h,49,205,0x10fe97,1001,408,page,i%4 == 0);
+        sw_draw_gouraud_triangle(x,y+h,0x1234,x+w,y,0x7766,x+3,y+h/2,0x0030);
+        sw_draw_flat_rect(x,y+4,w,5,0xf528);
+    }
+    sw_set_mask_bits(0,0);
+    sw_copy_rect(70,30,77,30,163,45);  // horizontal overlap
+    sw_copy_rect(2,509,16,510,68,6);    // vertical overlap and wrap
+    sw_copy_rect(1001,12,12,44,70,48);
+    sw_fill_rect(1001,506,89,25,0x4321);
+    sw_vram_transfer_in(4,504,91,18,input);
+    sw_vram_transfer_in(1013,504,43,28,input);
+    memset(output, 0, sizeof output);
+    sw_render_display_hires(output,1280*4,969,482,313,225);
+    printf("%dx %08x %08x %08x %08x\n", s, digest(pixels,sizeof pixels),
+           digest(g_hr,(size_t)g_hr_w*g_hr_h*2), digest(output,sizeof output),
+           digest(dirty,sizeof dirty));
+}
+
+// One synthetic 320x240 frame, including both the native and scaled draw.
+static void frame(int s, int i) {
+    sw_fill_rect(0,0,320,240,0x1234);
+    sw_draw_textured_rect(0,0,320,88,0,0,624,490,8);
+    sw_draw_textured_rect_scaled(8,12,100,33,60,16,32,30,624,490,8);
+    for (int j = 0; j < 40; ++j) {
+        int x = (j%8)*40, y = (j/8)*32+80, page = 8 | ((j%3)<<7);
+        sw_draw_textured_triangle(x,y,i,8,x+40,y,65,8,x,y+32,2,64,624,490,page);
+        sw_draw_shaded_textured_triangle(x+40,y,65,8,0x808080,x,y+32,2,64,0xff7066,
+            x+40,y+32,65,64,0x775544,624,490,page,0);
+    }
+    sw_draw_gouraud_triangle(100,178,0x7700,220,184,0x0603,155,122,0x33);
+    sw_render_display_hires(output,320*s*4,0,0,320,240);
+}
+
+int main(void) {
+    for (unsigned i = 0; i < 1024*512; ++i)
+        input[i] = i%9 ? (uint16_t)((i*33504491u)>>8) : 0;
+    sw_renderer_init(pixels);
+    for (int s = 2; s <= 4; ++s) compare(s);
+    sw_renderer_init(pixels);
+    g_psx_vram_dirty_tracking = 0;
+    for (int s = 2; s <= 4; ++s) {
+        sw_renderer_set_scale(s);
+        sw_vram_transfer_in(0, 0, 1024, 512, input);
+        for (int i = 0; i < 6; ++i) frame(s,i);
+        clock_t start = clock();
+        for (int i = 0; i < 24; ++i) frame(s,i);
+        fprintf(stderr, "%dx mixed %.3f ms/frame\n", s,
+                1000.0*(clock()-start)/(24*CLOCKS_PER_SEC));
+        printf("%dx mixed %08x\n",s,digest(output,320*240*s*s*4));
+    }
+    sw_renderer_set_scale(1);
+    return 0;
+}

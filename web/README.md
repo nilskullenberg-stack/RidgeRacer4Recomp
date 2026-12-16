@@ -214,6 +214,15 @@ only the last resize. Higher scales rasterize 4, 9 or 16 times as many
 pixels. Movies retain their original detail, as do pre-rendered backgrounds
 and texture artwork. Choose Crisp if the speed drops or audio breaks up.
 
+For the sharpest 4× mode, choose **Maximum**. Its Retina fit uses the
+browser for the final resize. Leave bilinear texture filtering off for
+the faster nearest-texel path. The renderer keeps the full 4× grid and
+uses WebAssembly SIMD for eligible triangles and display conversion.
+Compare the same stretch of track at each setting. Click the meter and
+watch **speed**, **Work**, **Draw** and the audio queue. The scale shown
+in Graphics reflects the actual renderer, even when presentations are
+skipped. If speed remains below 100%, try **Ultra** at 3×.
+
 Adjust brightness, contrast, saturation, color and optional CRT scanlines
 independently. Presets keep picture, audio and meter preferences. **Reset
 graphics and audio** restores the initial settings. Blending can soften
@@ -288,3 +297,20 @@ for src in psxrecomp/runtime/src build/web/web-runtime/src; do
   build/web/test-render | sha256sum
 done
 ```
+
+### Check high-resolution rendering
+
+After configuring the web build, run the following with Emscripten and
+Node.js available. Substitute `build-web-optimized` for `build/web` if
+that is the directory configured above.
+
+```sh
+bash web/test-hires.sh build/web
+```
+
+The test compares the pinned renderer and the patched Wasm renderer at
+2×, 3× and 4×. It covers flipped and clipped sprites, palette and texture
+window addressing, transparency, overlapping copies, wraparound and
+display conversion. A mismatch in the checksums fails the test. Timings
+cover a synthetic 320×240 scene and exclude game simulation, audio and
+the browser compositor. Compare timings on an idle machine.

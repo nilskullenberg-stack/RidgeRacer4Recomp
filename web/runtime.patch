@@ -548,9 +548,24 @@
      }
 --- a/src/gpu_sw_renderer.c
 +++ b/src/gpu_sw_renderer.c
-@@ -281,4 +281,22 @@
+@@ -281,22 +281,39 @@
  }
 
+-/* Write a textured pixel — semi-trans only if texel bit 15 is set */
+-static inline void put_textured(const RTarget *t, int x, int y, uint16_t texel,
+-                                int mod_r, int mod_g, int mod_b,
+-                                int raw_texture) {
+-    if (x < 0 || x >= t->w || y < 0 || y >= t->h) return;
+-    if (x < t->cx1 || x > t->cx2 || y < t->cy1 || y > t->cy2) return;
+-
+-    /* Transparent texel (0x0000) is always skipped */
+-    if (texel == 0x0000) return;
+-
+-    int idx = y * t->w + x;
+-
+-    /* Mask bit check */
+-    if (g_mask_check_bit && (t->buf[idx] & 0x8000)) return;
+-
 +/* Clip once per flat span. Only canonical VRAM participates in tracking.
 + * Preserve the original pixel order for mask tests and blended draws. */
 +static inline void web_flat_span(const RTarget *t, int y, int start, int end,
@@ -559,26 +574,94 @@
 +    start = max_i(start, 0);
 +    end = min_i(end, t->w);
 +    if (start >= end) return;
-+    if (g_mask_check_bit || g_semi_trans_enabled) {
++    if (g_mask_check_bit) {
 +        for (int x = start; x < end; ++x) put_opaque(t, x, y, color);
 +        return;
 +    }
 +    uint16_t *line = t->buf + y * t->w;
-+    if (g_mask_set_bit) color |= 0x8000;
-+    for (int x = start; x < end; ++x) line[x] = color;
++    const uint16_t mask = g_mask_set_bit ? 0x8000 : 0;
++    if (!g_semi_trans_enabled) {
++        for (int x = start; x < end; ++x) line[x] = color | mask;
++    } else if (g_semi_trans_mode == 0) {
++        /* Floor the component averages without carrying across RGB555 lanes. */
++        color &= 0x7fff;
++        for (int x = start; x < end; ++x) {
++            uint16_t b = line[x];
++            line[x] = ((b & color) + (((b ^ color) & 0x7bde) >> 1)) | mask;
++        }
++    } else {
++        for (int x = start; x < end; ++x)
++            line[x] = blend_pixels(line[x], color, g_semi_trans_mode) | mask;
++    }
 +    if (t->buf == g_vram) gpu_vram_dirty_mark_row((uint32_t)y);
 +}
 +
- /* Write a textured pixel — semi-trans only if texel bit 15 is set */
- static inline void put_textured(const RTarget *t, int x, int y, uint16_t texel,
-@@ -298,5 +316,5 @@
++static inline uint16_t web_modulate(uint16_t texel, int mod_r, int mod_g,
++                                    int mod_b, int raw_texture) {
      /* Color modulation: multiply texel by vertex color unless raw texture */
      uint16_t color;
 -    if (!raw_texture) {
 +    if (!raw_texture && (mod_r != 16 || mod_g != 16 || mod_b != 16)) {
          int tr = (texel >>  0) & 0x1F;
          int tg = (texel >>  5) & 0x1F;
-@@ -479,28 +497,25 @@
+@@ -311,4 +328,23 @@
+         color = texel & 0x7FFF;
+     }
++    return color;
++}
++
++/* Write a textured pixel — semi-trans only if texel bit 15 is set */
++static inline void put_textured(const RTarget *t, int x, int y, uint16_t texel,
++                                int mod_r, int mod_g, int mod_b,
++                                int raw_texture) {
++    if (x < 0 || x >= t->w || y < 0 || y >= t->h) return;
++    if (x < t->cx1 || x > t->cx2 || y < t->cy1 || y > t->cy2) return;
++
++    /* Transparent texel (0x0000) is always skipped */
++    if (texel == 0x0000) return;
++
++    int idx = y * t->w + x;
++
++    /* Mask bit check */
++    if (g_mask_check_bit && (t->buf[idx] & 0x8000)) return;
++
++    uint16_t color = web_modulate(texel, mod_r, mod_g, mod_b, raw_texture);
+
+     /* Semi-transparency: for textured primitives, only blend if texel has bit 15 */
+@@ -368,4 +404,6 @@
+     }
+ }
++
++#include "hires.h"
+
+ /* Per-prim uv sampling bounds (inclusive), Beetle-PSX model: bilinear
+@@ -414,5 +452,6 @@
+     uint16_t c11 = bl_fetch(iu + su, iv + sv, texpage, clut_x, clut_y);
+
+-    int w00 = (c00 ? 1 : 0) * (256 - fx) * (256 - fy);
++    if (c00 == c10 && c00 == c01 && c00 == c11) return c00;
++    int w00 = (256 - fx) * (256 - fy);
+     int w10 = (c10 ? 1 : 0) * fx * (256 - fy);
+     int w01 = (c01 ? 1 : 0) * (256 - fx) * fy;
+@@ -420,4 +459,17 @@
+     int opac = w00 + w10 + w01 + w11;
+
++    /* Fully covered neighbourhoods need no opacity renormalisation.
++     * Keep channels in their original positions. Preserve the half-weight STP tie. */
++    if (opac == 65536) {
++        int r = ((c00 & 31) * w00 + (c10 & 31) * w10
++               + (c01 & 31) * w01 + (c11 & 31) * w11) >> 16;
++        int g = ((c00 & 992) * w00 + (c10 & 992) * w10
++               + (c01 & 992) * w01 + (c11 & 992) * w11) >> 16;
++        unsigned b = ((c00 & 0x7c00u) * w00 + (c10 & 0x7c00u) * w10
++                    + (c01 & 0x7c00u) * w01 + (c11 & 0x7c00u) * w11) >> 16;
++        int stp = (c00 >> 15) * w00 + (c10 >> 15) * w10
++                + (c01 >> 15) * w01 + (c11 >> 15) * w11;
++        return (uint16_t)(r | (g & 992) | (b & 0x7c00) | (stp >= 32768 ? 0x8000 : 0));
++    }
+     int r = ((c00 & 0x1F) * w00 + (c10 & 0x1F) * w10
+            + (c01 & 0x1F) * w01 + (c11 & 0x1F) * w11) / opac;
+@@ -479,28 +531,25 @@
  /* ------------------------------------------------------------------ */
 
 +static void hr_rebuild_from_vram(void);
@@ -622,7 +705,56 @@
 +    if (g_hr) hr_rebuild_from_vram();
  }
 
-@@ -736,7 +751,5 @@
+@@ -618,7 +667,9 @@
+         int py = (y0 + row) % g_hr_h;
+         uint16_t *dst = g_hr + (size_t)py * g_hr_w;
+-        for (int col = 0; col < W; col++) {
+-            int px = (x0 + col) % g_hr_w;
+-            dst[px] = color;
++        /* Only split a row if it actually crosses the VRAM boundary. */
++        for (int start = x0, left = W; left > 0; start = 0) {
++            int count = min_i(g_hr_w - start, left);
++            for (int i = 0; i < count; ++i) dst[start+i] = color;
++            left -= count;
+         }
+     }
+@@ -652,4 +703,20 @@
+     /* Hi-res scratch: one native row's worth of source super-rows. */
+     int s = g_scale;
++    /* Horizontal overlap needs memmove. Keep vertical overlap in the
++     * original top-to-bottom order, including Y wrap. */
++    if (g_hr && !g_mask_check_bit && !g_mask_set_bit && w > 0 &&
++        src_x >= 0 && dst_x >= 0 && src_x <= VRAM_WIDTH - w && dst_x <= VRAM_WIDTH - w) {
++        for (int row = 0; row < h; ++row) {
++            int sy = (src_y + row) & (VRAM_HEIGHT - 1);
++            int dy = (dst_y + row) & (VRAM_HEIGHT - 1);
++            memmove(g_vram + dy*VRAM_WIDTH + dst_x, g_vram + sy*VRAM_WIDTH + src_x,
++                    w * sizeof(uint16_t));
++            for (int k = 0; k < s; ++k)
++                memmove(g_hr + (dy*s+k)*g_hr_w + dst_x*s,
++                        g_hr + (sy*s+k)*g_hr_w + src_x*s, w*s * sizeof(uint16_t));
++            gpu_vram_dirty_mark_row((uint32_t)dy);
++        }
++        return;
++    }
+     uint16_t *hr_rows = NULL;
+     if (g_hr) hr_rows = (uint16_t *)malloc((size_t)w * s * s * sizeof(uint16_t));
+@@ -725,9 +792,11 @@
+     if (dy_total == 0) return;
+
+-    for (int y = y0; y < y2; y++) {
+-        if (y < t->cy1 || y > t->cy2) continue;
++    const int first = max_i(y0, t->cy1), last = min_i(y2, t->cy2 + 1);
++    if (first >= last) return;
++    const WebEdges edges = web_edges(x0, y0, x1, y1, x2, y2);
++    for (int y = first; y < last; y++) {
+
+         int xa, xb;
+-        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
++        web_edge_pair(edges, y0, y1, y, &xa, &xb);
+
+         if (xa > xb) { int tt = xa; xa = xb; xb = tt; }
+@@ -736,7 +805,5 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 -        for (int x = sx; x < ex; x++) {
@@ -631,7 +763,101 @@
 +        web_flat_span(t, y, sx, ex, color);
      }
  }
-@@ -1254,7 +1267,5 @@
+@@ -796,6 +863,8 @@
+     if (dy_total == 0) return;
+
+-    for (int y = y0; y < y2; y++) {
+-        if (y < t->cy1 || y > t->cy2) continue;
++    const int first = max_i(y0, t->cy1), last = min_i(y2, t->cy2 + 1);
++    if (first >= last) return;
++    const WebEdges edges = web_edges(x0, y0, x1, y1, x2, y2);
++    for (int y = first; y < last; y++) {
+
+         int second_half = (y >= y1);
+@@ -812,5 +881,5 @@
+         /* Interpolate X along edges */
+         int xa, xb;
+-        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
++        web_edge_pair(edges, y0, y1, y, &xa, &xb);
+
+         /* Interpolate colors along edges (in 5-bit space) */
+@@ -842,4 +911,11 @@
+         int span = xb - xa;
+
++#ifdef __wasm_simd128__
++        if (t->buf == g_hr && !g_mask_check_bit && !g_semi_trans_enabled &&
++            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
++            sx = web_gouraud_span(t->buf + y*t->w, sx, ex, xa, span,
++                                  ra, ga, ba, rb, gb, bb);
++        }
++#endif
+         for (int x = sx; x < ex; x++) {
+             /* Interpolate color across the scanline */
+@@ -922,6 +998,8 @@
+     if (dy_total == 0) return;
+
+-    for (int y = y0; y < y2; y++) {
+-        if (y < t->cy1 || y > t->cy2) continue;
++    const int first = max_i(y0, t->cy1), last = min_i(y2, t->cy2 + 1);
++    if (first >= last) return;
++    const WebEdges edges = web_edges(x0, y0, x1, y1, x2, y2);
++    for (int y = first; y < last; y++) {
+
+         int second_half = (y >= y1);
+@@ -937,5 +1015,5 @@
+
+         int xa, xb;
+-        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
++        web_edge_pair(edges, y0, y1, y, &xa, &xb);
+
+         float ua = u0 + (float)(u2 - u0) * alpha;
+@@ -976,4 +1054,13 @@
+         int ex = min_i(xb, t->cx2 + 1);
+
++#ifdef __wasm_simd128__
++        if (t->buf == g_hr && !g_mask_check_bit && !g_semi_trans_enabled &&
++            !perspective && !g_texture_filter &&
++            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
++            sx = web_texture_span(t->buf + y*t->w, sx, ex, xa, span,
++                                  ua, va, ub, vb, texpage, clut_x, clut_y, g_raw_texture,
++                                  g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b);
++        }
++#endif
+         for (int x = sx; x < ex; x++) {
+             float t_val = (float)(x - xa) / (float)span;
+@@ -1089,6 +1176,8 @@
+     if (dy_total == 0) return;
+
+-    for (int y = y0; y < y2; y++) {
+-        if (y < t->cy1 || y > t->cy2) continue;
++    const int first = max_i(y0, t->cy1), last = min_i(y2, t->cy2 + 1);
++    if (first >= last) return;
++    const WebEdges edges = web_edges(x0, y0, x1, y1, x2, y2);
++    for (int y = first; y < last; y++) {
+
+         int second_half = (y >= y1);
+@@ -1104,5 +1193,5 @@
+
+         int xa, xb;
+-        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
++        web_edge_pair(edges, y0, y1, y, &xa, &xb);
+
+         float ua = u0 + (float)(u2 - u0) * alpha;
+@@ -1155,4 +1244,13 @@
+         int ex = min_i(xb, t->cx2 + 1);
+
++#ifdef __wasm_simd128__
++        if (t->buf == g_hr && !g_mask_check_bit && !g_semi_trans_enabled &&
++            !perspective && !g_texture_filter &&
++            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
++            sx = web_texture_span(t->buf + y*t->w, sx, ex, xa, span,
++                                  ua, va, ub, vb, texpage, clut_x, clut_y, raw_texture,
++                                  ra, ga, ba, rb, gb, bb);
++        }
++#endif
+         for (int x = sx; x < ex; x++) {
+             float t_val = (float)(x - xa) / (float)span;
+@@ -1254,7 +1352,5 @@
          int ex = min_i(x + w - 1, t->cx2);
 
 -        for (int px = sx; px <= ex; px++) {
@@ -640,9 +866,29 @@
 +        web_flat_span(t, py, sx, ex + 1, color);
      }
  }
-@@ -1304,4 +1315,29 @@
+@@ -1304,4 +1400,49 @@
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage) {
++    /* Native and mirror are distinct. A nearest sprite therefore has one
++     * source texel for an entire s by s square, even when the native draw
++     * has modified its texture page. Sample after that draw, once per square. */
++    if (t->buf == g_hr && t->s > 1 && !g_texture_filter) {
++        const int s = t->s;
++        const int left = max_i(x, max_i(0, t->cx1));
++        const int right = min_i(x+w, min_i(t->w, t->cx2+1));
++        const int top = max_i(y, max_i(0, t->cy1));
++        const int bottom = min_i(y+h, min_i(t->h, t->cy2+1));
++        /* rt_hires and the sprite coordinates are native-aligned. */
++        int tv = v + (top-y)/s;
++        for (int py = top; py < bottom; py += s, ++tv) {
++            int tu = u + (left-x)/s;
++            for (int px = left; px < right; px += s, ++tu) {
++                uint16_t p = texel_fetch(tu & 255, tv & 255, texpage, clut_x, clut_y);
++                web_sprite_block(t->buf + py*t->w + px, t->w, s, s, p);
++            }
++        }
++        return;
++    }
 +    /* Native nearest-neighbour sprites. Keep reads interleaved with writes
 +     * because a texture page or its palette may alias the output. */
 +    if (t->s == 1 && !g_texture_filter && !g_mask_check_bit &&
@@ -670,7 +916,56 @@
 +    }
      int s = t->s;
      for (int row = 0; row < h; row++) {
-@@ -1729,9 +1765,16 @@
+@@ -1396,4 +1537,8 @@
+     int du = u1 - u0;
+     int dv = v1 - v0;
++    if (t->buf == g_hr && t->s > 1 && !g_texture_filter) {
++        web_scaled_sprite(t, x, y, w, h, u0, v0, du, dv, clut_x, clut_y, texpage);
++        return;
++    }
+
+     for (int row = 0; row < h; row++) {
+@@ -1614,7 +1759,28 @@
+     }
+
+-    /* Contiguous non-wrapping rect, no HR: memcpy each row. */
++    /* Expand a horizontal run once and copy the extra scanlines. Keep
++     * native writes in order because the input may point into VRAM. */
+     x &= (VRAM_WIDTH - 1);
+     y &= (VRAM_HEIGHT - 1);
++    if (g_hr && x + w <= VRAM_WIDTH) {
++        const int scale = g_scale;
++        for (int row = 0; row < h; ++row) {
++            int py = (y + row) & (VRAM_HEIGHT - 1);
++            uint16_t *native = g_vram + py*VRAM_WIDTH + x;
++            uint16_t *line = g_hr + py*scale*g_hr_w + x*scale;
++            for (int col = 0; col < w; ++col) {
++                uint16_t p = data[row*w+col];
++                native[col] = p;
++                uint16_t *dst = line + col*scale;
++                dst[0] = dst[1] = p;
++                if (scale >= 3) dst[2] = p;
++                if (scale == 4) dst[3] = p;
++            }
++            for (int k = 1; k < scale; ++k)
++                memcpy(line+k*g_hr_w, line, w*scale*sizeof(uint16_t));
++            gpu_vram_dirty_mark_row((uint32_t)py);
++        }
++        return;
++    }
+     if (!g_hr && x + w <= VRAM_WIDTH && y + h <= VRAM_HEIGHT) {
+         for (int row = 0; row < h; row++) {
+@@ -1639,7 +1805,7 @@
+                 int bx = px * s, by = py * s;
+                 for (int dy = 0; dy < s; dy++) {
+-                    uint16_t *dst = g_hr + (size_t)((by + dy) % g_hr_h) * g_hr_w;
++                    uint16_t *dst = g_hr + (size_t)(by + dy) * g_hr_w;
+                     for (int dx = 0; dx < s; dx++)
+-                        dst[(bx + dx) % g_hr_w] = pixel;
++                        dst[bx + dx] = pixel;
+                 }
+             }
+@@ -1729,9 +1895,21 @@
          uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
 
 -        for (int col = 0; col < out_w; col++) {
@@ -684,13 +979,34 @@
 +        while (col < out_w) {
 +            int n = g_hr_w - vx;
 +            if (n > out_w - col) n = out_w - col;
-+            for (int i = 0; i < n; ++i)
++            int i = 0;
++#ifdef __wasm_simd128__
++            for (; i+8 <= n; i += 8)
++                web_scanout8(dst+col+i, src+vx+i);
++#endif
++            for (; i < n; ++i)
 +                dst[col+i] = rgb555_to_argb(src[vx+i]);
 +            col += n;
 +            vx = 0;
 +        }
 +        count += out_w;
      }
+
+--- a/src/gpu_sw_edges.h
++++ b/src/gpu_sw_edges.h
+@@ -8,5 +8,5 @@
+  * disagree by a pixel and draw a shared diagonal twice. */
+ static inline int64_t psx_edge_fp(int x) {
+-    return ((int64_t)x << 32) + ((1LL << 32) - (1 << 11));
++    return ((int64_t)x * (1LL << 32)) + ((1LL << 32) - (1 << 11));
+ }
+
+@@ -14,5 +14,5 @@
+     int64_t rounding = dx < 0 ? -(int64_t)(dy - 1)
+                               : (dx > 0 ? (int64_t)(dy - 1) : 0);
+-    return (((int64_t)dx << 32) + rounding) / dy;
++    return (((int64_t)dx * (1LL << 32)) + rounding) / dy;
+ }
 
 --- a/src/dirty_ram_interp.c
 +++ b/src/dirty_ram_interp.c
