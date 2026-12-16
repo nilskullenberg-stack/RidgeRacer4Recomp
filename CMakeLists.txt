@@ -15,15 +15,25 @@ if(EMSCRIPTEN)
   add_library(ZLIB::ZLIB INTERFACE IMPORTED)
   target_compile_options(ZLIB::ZLIB INTERFACE -sUSE_ZLIB=1)
   target_link_options(ZLIB::ZLIB INTERFACE -sUSE_ZLIB=1)
+  option(R4_DISC_ONLY "Interpret game code from local disc files" OFF)
+  if(R4_DISC_ONLY)
+    set(PSXRECOMP_BIOS_STEMS "OpenBIOS")
+  endif()
   include(web/runtime.cmake)
   configure_file(web/sunset.webp "${CMAKE_CURRENT_BINARY_DIR}/sunset.webp" COPYONLY)
 else()
   include("${PSXRECOMP_ROOT}/runtime/runtime.cmake")
 endif()
-file(GLOB GAME_FULL CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/generated/*_full.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/generated/*_full_*.c")
-file(GLOB GAME_DISPATCH "${CMAKE_CURRENT_SOURCE_DIR}/generated/*_dispatch.c")
+if(EMSCRIPTEN AND R4_DISC_ONLY)
+  # Never link generated game shards or the personal dispatch table here.
+  set(GAME_FULL "")
+  set(GAME_DISPATCH "${CMAKE_CURRENT_SOURCE_DIR}/web/disc-dispatch.c")
+else()
+  file(GLOB GAME_FULL CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/generated/*_full.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/generated/*_full_*.c")
+  file(GLOB GAME_DISPATCH "${CMAKE_CURRENT_SOURCE_DIR}/generated/*_dispatch.c")
+endif()
 psxrecomp_add_runtime_target(psx-runtime
   GAME_GENERATED_FULL_C "${GAME_FULL}"
   GAME_GENERATED_DISPATCH_C "${GAME_DISPATCH}"
