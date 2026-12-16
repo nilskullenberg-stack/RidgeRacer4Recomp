@@ -1,0 +1,14 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "R4: Rebuild web player",
+      "type": "process",
+      "command": "bash",
+      "args": ["web/play.sh", "--rebuild"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "build",
+      "problemMatcher": "$gcc"
+    }
+  ]
+}

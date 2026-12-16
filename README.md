@@ -1,11 +1,11 @@
-# Ridge Racer Type 4 · Web 1.0
+# Ridge Racer Type 4 · Web 2.0
 
 An unofficial browser port for players with their own US PlayStation disc
 image. This release contains the browser runtime source and local build
 tools. Each player builds once on Linux and plays in a desktop browser.
 The original disc, game executable and compiled game are excluded.
 
-**[Get the web release](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/releases/tag/v1.0.0)** ·
+**[Get the web release](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/releases/tag/v2.0.0)** ·
 **[First launch and troubleshooting](web/README.md)** ·
 **[Report a problem](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/issues)**
 
@@ -19,7 +19,7 @@ Use a Linux machine with an activated Emscripten SDK and the
 [required tools](web/README.md). Clone the release with Git.
 
 ```sh
-git clone --branch v1.0.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+git clone --branch v2.0.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
 cd RidgeRacer4Recomp
 mkdir -p input
 ```
@@ -40,8 +40,10 @@ open while playing. Press Ctrl+C to stop.
 | Start / select | Enter / Backspace |
 | Menu / fullscreen | F2 / F11 |
 
-Start with **Performance**. Try **High detail** before selecting your disc
-for 2× 3D rendering. Click the FPS meter for speed and audio diagnostics.
+Open **Graphics → Balanced** in a race for 2× 3D rendering. Click **Compare
+1×** to see the original and supersampled images in sequence. Change the
+scale from 1× to 4× during play. Use **Crisp** for a lighter 1× option.
+Click the FPS meter for active dimensions, speed and audio diagnostics.
 The [browser guide](web/README.md) covers the 12 save slots, remapping,
 audio and graphics. Saves live in your browser profile.
 
@@ -55,7 +57,7 @@ the original publisher.
 <details>
 <summary>Legacy Windows packaging and native development notes</summary>
 
-The following notes describe the upstream Windows package. The Web 1.0
+The following notes describe the upstream Windows package. The Web 2.0
 release in this repository targets the browser.
 
 ## First run: download versus source checkout

@@ -1,6 +1,6 @@
 # Play locally
 
-Web 1.0 supports the US single-track disc (SLUS-00797). Use desktop Chrome
+Web 2.0 supports the US single-track disc (SLUS-00797). Use desktop Chrome
 or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
 Use a fresh checkout so existing generated code and saves stay intact.
 
@@ -8,8 +8,9 @@ Use a fresh checkout so existing generated code and saves stay intact.
 
 [Open the browser launcher](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
 in an up-to-date desktop browser. Use Chrome if it is already available.
-The launcher needs an existing, trusted personal Web 1.0 build. The public
-source ZIP and a BIN/CUE alone cannot start it.
+Use a trusted personal Web 2.0 build for live scaling. Opening the new
+launcher with an older build keeps its original renderer and scale limits.
+The public source ZIP and a BIN/CUE alone cannot start it.
 
 1. If you already built in Codespaces, use its Explorer to download
    `index.js`, `index.wasm` and `index.data` from the same build folder
@@ -17,10 +18,8 @@ source ZIP and a BIN/CUE alone cannot start it.
    You can stop the Codespace after downloading.
 2. On the launcher page, choose those three files together with Command-click.
    The JS runs as code. Only choose files you built or trust.
-3. Choose **Graphics → Performance** before selecting the disc. Use one
-   game tab, especially on 8 GB Macs. Leave filtering, blending and forced
-   presentation off. On 16 GB machines try High detail if speed stays near
-   100%. Higher resolution quadruples the rendered pixel count.
+3. Start with **Graphics → Crisp** on an 8 GB Mac. Try **Balanced** for
+   2× rendering and check speed during a race. Close other game tabs.
 4. Choose your own matching US BIN and CUE together. Use the on-screen
    Fullscreen and Controls buttons if macOS reserves the function keys.
 
@@ -66,6 +65,19 @@ on your computer. Friends should use the public release link and their
 own copy. Keep the server terminal open and stop with Ctrl+C. For future
 sessions use `bash web/play.sh --serve` from the same folder.
 
+## Upgrade an existing Codespace from the browser
+
+1. Open the Codespace where the previous build worked. Keep `generated/`,
+   `bios-generated/` and the existing SDK. In Source Control, switch to
+   `master` and choose **Pull**. Preserve any local edits if prompted.
+2. From the Command Palette choose **Tasks: Run Task → R4: Rebuild web player**.
+   This uses the Codespace's Emscripten SDK. It can find an activated SDK or
+   one in `~/emsdk` or `../emsdk`. The task only runs when you select it.
+3. Wait for **Ready**. Download the three files from the folder printed by
+   the task, usually `build-web-optimized/` or `build/web/`. Open them in the
+   launcher together. If you already serve that folder on port 8080, keep
+   the existing port and hard-refresh the game tab to keep access to saves.
+
 ## Rebuild or recover
 
 If Emscripten compilation fails after generation, reactivate the SDK with
@@ -91,7 +103,9 @@ the active resolution and the Git revision recorded in Wasm at configuration
 time. Archives without a Git checkout show `local`. If using the standalone
 launcher, replace all three build files together after each rebuild.
 
-Keep `index.html`, `index.js`, `index.wasm` and `index.data` together.
+When serving the compiled page, keep `index.html`, `sunset.webp`, `index.js`,
+`index.wasm` and `index.data` together. The public launcher supplies its
+own page and cover image.
 The data package contains OpenBIOS and `game.toml`. Retain the OpenBIOS
 license when distributing the build. Keep disc images out of the build tree.
 
@@ -176,19 +190,35 @@ reload if timing, input or loading changes. The option defaults off.
 ## Graphics
 
 Open **Graphics** before choosing the disc, or use F2 → Graphics in fullscreen.
-Settings persist on this origin. Select 1× for performance or 2× to render
-supported 3D scenes at double width and height. Choose the resolution before
-loading the disc. Changes during a session take effect on the next launch.
-Save progress before reloading. The meter shows the active renderer scale.
-Recorded video still has its original detail.
+Settings persist on this origin. Web 2.0 changes the scale at a frame
+boundary and preserves the current game. **Compare 1×** shows two seconds
+of the original framebuffer followed by two seconds at your selected scale.
+Try it during a race and watch the sloping edges of the car and road. The
+game continues running during the comparison.
 
-The other options apply during play. Smooth scaling filters the final image.
-Bilinear filtering samples neighbouring texture pixels in the software
-renderer. Frame blending can soften repeated-frame motion in eligible 3D
-scenes at the cost of possible trails. Present every frame disables adaptive
-skipping. It cannot increase the source animation rate or make slow hardware
-meet the 16.7 ms budget. Restore performance defaults to return to 1× with
-smooth display scaling and adaptive presentation.
+| Preset | 3D scale | Sampling |
+| --- | --- | --- |
+| Performance | 1× | Smooth |
+| Pixel sharp | 1× | Nearest |
+| Crisp | 1× | Retina fit |
+| Balanced | 2× | Retina fit |
+| High detail | 2× | Bilinear textures and smooth display |
+| Ultra | 3× | Retina fit |
+| Cinema | 3× | Bilinear textures and smooth display |
+| Maximum | 4× | Retina fit |
+
+The Graphics panel and expanded meter show the source frame and canvas
+dimensions. A 320×240 scene at 2× produces a 640×480 frame. The larger
+canvas and final CSS fit preserve the 4:3 aspect ratio. Retina fit smooths
+only the last resize. Higher scales rasterize 4, 9 or 16 times as many
+pixels. Movies retain their original detail, as do pre-rendered backgrounds
+and texture artwork. Choose Crisp if the speed drops or audio breaks up.
+
+Adjust brightness, contrast, saturation, color and optional CRT scanlines
+independently. Presets keep picture, audio and meter preferences. **Reset
+graphics and audio** restores the initial settings. Blending can soften
+repeated frames and leave trails. **Present every frame** disables adaptive
+skipping. It cannot increase the source animation rate.
 
 **Video decode** measures MDEC decode work averaged per simulated frame.
 It is included in Work. Compare the same scene at 1× before enabling
@@ -201,13 +231,8 @@ sample. Visible windows can still run simultaneously. Close other copies
 when measuring performance.
 
 Drop one CUE and all of its BIN tracks onto the launch card or use **Choose
-files**. The picker matches filenames without regard to case and stages them
+disc files**. The picker matches filenames without regard to case and stages them
 with the spelling used in the CUE.
-
-**Performance** selects 1× with smooth scaling. **Pixel sharp** selects 1×
-with nearest-neighbour scaling. **High detail** selects 2× with texture
-filtering. These presets leave brightness, color, the FPS meter and audio
-preferences alone. **Reset all settings on this page** restores those too.
 
 Enable **Slow audio when the queue runs low** to trade pitch for fewer gaps
 when simulation falls behind. Playback returns to normal as the buffer fills.
@@ -230,23 +255,21 @@ cc -O3 -DPSX_ENABLE_BLOCK_CYCLES=1 -DPSX_NO_DEBUG_TOOLS=1 \
 build/web/test-cpu
 cc -O3 -Ibuild/web/web-runtime/src web/test-audio.c -lm -o build/web/test-audio
 build/web/test-audio
+cc -O3 -DPSX_ENABLE_BLOCK_CYCLES=1 -DPSX_NO_DEBUG_TOOLS=1 \
+    -Ipsxrecomp/runtime/include -Ibuild/web/web-runtime/src -Ipsxrecomp/runtime/src \
+    -ffunction-sections -fdata-sections web/test-scale.c \
+    -Wl,--gc-sections -lm -o build/web/test-scale
+build/web/test-scale
 ```
 
 ## Race photos and picture quality
 
 Click **Capture** during play to save a single frame as your next launcher
-cover. You can also use **+ Screenshot** on the launch card to choose a PNG,
+cover. You can also use **Add photo** on the launch card to choose a PNG,
 JPEG or WebP. The three most recent pictures stay in this browser at up to
 960 pixels on the long edge. Choose a thumbnail to change the cover or
 **Clear photos** to restore the illustration. Capture stops after one frame.
 If capture is unavailable, use a screenshot from your device.
-
-**Crisp** keeps 1× rendering, uses nearest sampling during game presentation
-and smooths the final fit to the screen. Try this first on an 8 GB Mac.
-**HD Balanced** applies that display treatment to 2× rendering without
-bilinear texture filtering or blending. This can still cost four times as
-many rasterized pixels. Select the resolution before choosing the disc.
-The optional 2× mode cannot restore detail missing from the original movies.
 
 New builds use 1,024 fractional phases for 32-tap stereo resampling. This
 adds 64 KiB of coefficient storage and keeps the tap count unchanged. Existing
