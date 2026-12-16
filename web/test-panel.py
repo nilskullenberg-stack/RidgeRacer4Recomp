@@ -54,6 +54,8 @@ def check_picker(page):
     assert page.evaluate("window.written") == ["/disc/game.CUE", "/disc/Track.BIN"]
     page.click("#graphics")
     assert page.evaluate("document.querySelector('#panel').scrollWidth <= document.querySelector('#panel').clientWidth")
+    assert page.locator("#scale").is_hidden()
+    page.click("#advancedVideo > summary")
     page.click("#quality")
     page.check("#adaptiveAudio")
     page.uncheck("#showMeter")
@@ -64,6 +66,7 @@ def check_picker(page):
     page.evaluate("Module.reportFrame(59.94, 1, 150, 0, 0, 46)")
     assert page.locator("#meter").is_hidden()
     page.click("#graphics")
+    page.click("#advancedVideo > summary")
     page.click("#classic")
     assert page.evaluate("Module.videoFlags === 0")
     page.click("#restoreVideo")
@@ -98,6 +101,19 @@ def check_panel(page):
     page.evaluate("Module.whenVisible()")
     page.click("#graphics")
     assert page.evaluate("Module.videoFlags") == 1
+    assert page.locator("#standardPresets button:visible").count() == 6
+    for name, factor, flags in [("ultraHD", 3, 128), ("maximumHD", 4, 192)]:
+        page.click("#" + name)
+        assert page.evaluate("[Module.requestedScale, Module.videoFlags]") == [factor, flags]
+        assert page.locator("#"+name).get_attribute("aria-pressed") == "true"
+        assert page.locator(".presets [aria-pressed=true]").count() == 1
+        assert page.locator("#textureLod").is_hidden()
+    page.reload()
+    page.click("#graphics")
+    assert page.inner_text("#presetStatus") == "Maximum HD"
+    page.click("#performance")
+    assert page.evaluate("Module.videoFlags") == 1
+    page.click("#advancedVideo > summary")
     page.select_option("#scale", "2")
     page.check("#textures")
     page.check("#blend")
@@ -106,6 +122,7 @@ def check_panel(page):
     assert page.evaluate("Module.videoScale()") == 2
     assert page.evaluate("Module.videoFlags") == 7
     page.click("#graphics")
+    page.click("#advancedVideo > summary")
     page.evaluate("Module.activeVideo('abc1234', 1)")
     note = page.locator("#videoNote")
     assert "Using 1×" in note.inner_text() and "Build abc1234" in note.inner_text()
@@ -167,6 +184,8 @@ def check_panel(page):
     page.evaluate("Module.sourceSize = [320, 192, 1, 1]")
     page.evaluate("Module.reportFrame(59.94, 1, 120, 0, 0, 50)")
     assert "Movie · native" in page.inner_text("#sourceInfo")
+    assert page.locator("#scanlines").is_hidden()
+    page.click("#advancedVideo > summary")
     page.check("#scanlines")
     page.locator("#contrast").fill("110")
     page.locator("#saturation").fill("80")
@@ -174,6 +193,7 @@ def check_panel(page):
     assert page.evaluate("Module.videoScale() === 4 && !document.getElementById('raster').hidden")
     assert "saturate(" in page.evaluate("Module.canvas.style.filter")
     page.click("#graphics")
+    page.click("#advancedVideo > summary")
     page.click("#restoreVideo")
     assert page.locator("#raster").is_hidden()
     page.reload()

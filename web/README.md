@@ -190,6 +190,12 @@ reload if timing, input or loading changes. The option defaults off.
 ## Graphics
 
 Open **Graphics** before choosing the disc, or use F2 → Graphics in fullscreen.
+Choose a preset for immediate changes. **Advanced** contains more presets,
+individual graphics settings, texture imports, the FPS meter and audio controls.
+It starts collapsed each time you reopen the menu. Presets keep your picture
+adjustments, audio and FPS preferences. Choosing a non-HD preset turns off
+texture enhancement and keeps any loaded artwork available for later.
+
 Settings persist on this origin. Web 2.0 changes the scale at a frame
 boundary and preserves the current game. **Compare 1×** shows two seconds
 of the original framebuffer followed by two seconds at your selected scale.
@@ -206,6 +212,11 @@ game continues running during the comparison.
 | Ultra | 3× | Retina fit |
 | Cinema | 3× | Bilinear textures and smooth display |
 | Maximum | 4× | Retina fit |
+| Ultra HD | 3× | Retina fit and Extended texture LOD |
+| Maximum HD | 4× | Retina fit and All distances texture LOD |
+
+The two HD presets appear when the loaded player supports texture LOD.
+Pixel sharp, Crisp, High detail and Cinema are under **Advanced → More presets**.
 
 The Graphics panel and expanded meter show the source frame and canvas
 dimensions. A 320×240 scene at 2× produces a 640×480 frame. The larger
@@ -225,7 +236,7 @@ skipped. If speed remains below 100%, try **Ultra** at 3×.
 
 ### HD textures and texture LOD
 
-Rebuild the player to get **Graphics → HD texture pack**. Choose **Ultra**
+Rebuild the player to get **Graphics → Advanced → HD texture pack**. Choose **Ultra**
 or **Maximum**, leave bilinear texture filtering off, then select an option
 under **Texture LOD**. Original is the default. Nearby and Extended apply
 2× edge-aware enlargement when a source texel covers at least one or
