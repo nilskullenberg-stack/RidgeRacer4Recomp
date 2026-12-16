@@ -30,7 +30,7 @@ with sync_playwright() as pw:
         content_type='text/html', body=(WEB / 'shell.html').read_text()))
     page.goto('https://example.test/')
     page.on('request', lambda request: errors.append(request.url)
-            if request.url.startswith(('http:', 'https:')) else None)
+            if request.url.startswith(('http:', 'https:')) and request.url != 'https://example.test/' else None)
     page.context.set_offline(True)
 
     picker = page.locator('#pickArea input')
@@ -45,5 +45,26 @@ with sync_playwright() as pw:
     page.click('#graphics')
     assert page.evaluate('Module.videoScale()') == 1
     assert page.evaluate('Module.videoFlags') == 1
+    page.click('#crisp')
+    assert page.evaluate('Module.videoFlags === 0 && Module.canvas.classList.contains("edge")')
+    page.click('#hd')
+    assert page.evaluate('Module.videoScale() === 2 && Module.videoFlags === 0')
+    page.click('#performance')
+    assert page.evaluate('Module.videoFlags === 1 && !Module.canvas.classList.contains("edge")')
+    page.click('#done')
+    page.evaluate("""() => {
+        document.getElementById('launch').hidden = true;
+        const ctx = Module.canvas.getContext('2d');
+        ctx.fillStyle = '#ffaa00';
+        window.paintTimer = setInterval(() => ctx.fillRect(0, 0, 640, 480), 40);
+    }""")
+    page.click('#capture')
+    page.wait_for_selector("#capture:enabled", timeout=5000)
+    assert page.locator('#strip img').count() == 1, page.inner_text('#photoStatus')
+    page.evaluate("clearInterval(window.paintTimer)")
+    page.reload()
+    page.wait_for_selector('#cover', timeout=3000)
+    page.click('#clearPhotos')
+    assert page.locator('#cover').is_hidden()
     assert not errors, errors
     browser.close()
