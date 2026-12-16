@@ -12,8 +12,8 @@ The launcher needs an existing, trusted personal Web 1.0 build. The public
 source ZIP and a BIN/CUE alone cannot start it.
 
 1. If you already built in Codespaces, use its Explorer to download
-   `index.js`, `index.wasm` and `index.data` from the same `build-web/`
-   or `build/web/` folder. Keep the exact names in a folder in Finder.
+   `index.js`, `index.wasm` and `index.data` from the same build folder
+   (for example, `build-web-optimized/`). Keep the exact names in Finder.
    You can stop the Codespace after downloading.
 2. On the launcher page, choose those three files together with Command-click.
    The JS runs as code. Only choose files you built or trust.
@@ -43,7 +43,7 @@ cd emsdk
 ./emsdk activate latest
 source ./emsdk_env.sh
 cd ..
-git clone --branch v1.0.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+git clone --branch master https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
 cd RidgeRacer4Recomp
 mkdir -p input
 ```
@@ -83,6 +83,14 @@ its BIN tracks. Keep their original filenames. The picker reads files into
 the tab's memory under `/disc/`. Reloading clears them. Large discs require
 enough free memory for the files and the runtime.
 
+For an existing Codespace, reuse your build directory in all three commands
+and keep the same forwarded port to retain access to browser saves. After a
+source update, rerun configuration and compilation, then hard-refresh the
+page (Command-Shift-R in Chrome on macOS). During play, **Graphics** shows
+the active resolution and the Git revision recorded in Wasm at configuration
+time. Archives without a Git checkout show `local`. If using the standalone
+launcher, replace all three build files together after each rebuild.
+
 Keep `index.html`, `index.js`, `index.wasm` and `index.data` together.
 The data package contains OpenBIOS and `game.toml`. Retain the OpenBIOS
 license when distributing the build. Keep disc images out of the build tree.
@@ -94,6 +102,12 @@ license when distributing the build. Keep disc images out of the build tree.
 the new revision and configure a fresh build. The web target substitutes
 `psx_fiber.c` for the POSIX fiber implementation. Frame pacing yields through
 Asyncify, using a MessageChannel task when no timer delay is due.
+
+The browser build includes `compiled-cpu.h` only in generated game shards.
+It specializes deferred single-cycle charges and instruction-cache hits.
+The runtime handles device deadlines, misses and exceptional timing modes.
+Generated calls can still yield through device service and fiber switches.
+Recheck the timing and interrupt paths when changing the framework pin.
 
 The default configuration uses the software renderer. Requesting a WebGL2
 context does not convert desktop GLSL shaders to GLSL ES.
@@ -204,10 +218,16 @@ cover a long stall in the browser's audio callback.
 
 With Python Playwright and Chromium installed, run the browser tests from
 the repository root. The tests simulate the runtime and use synthetic files.
-After configuring the web build, use a native C compiler for the audio test.
+After configuring the web build, use a native C compiler for the audio and
+CPU tests. The CPU test compares timing and cache state with the framework.
 
 ```sh
 python3 web/test-panel.py
+python3 web/test-local.py
+cc -O3 -DPSX_ENABLE_BLOCK_CYCLES=1 -DPSX_NO_DEBUG_TOOLS=1 \
+    -Ipsxrecomp/runtime/include web/test-cpu.c psxrecomp/runtime/src/psx_icache.c \
+    -o build/web/test-cpu
+build/web/test-cpu
 cc -O3 -Ibuild/web/web-runtime/src web/test-audio.c -lm -o build/web/test-audio
 build/web/test-audio
 ```

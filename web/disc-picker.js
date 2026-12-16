@@ -169,7 +169,7 @@ function pickDisc(retry) {
   const showMeter = byId('showMeter');
   const adaptiveAudio = byId('adaptiveAudio');
   const presets = {performance: [1, 1], classic: [1, 0], quality: [2, 3]};
-  let runningScale;
+  let runningScale, revision;
   function setVideo(value) {
     scale.value = value.scale === 2 ? '2' : '1';
     brightness.value = Number.isFinite(value.brightness) ? value.brightness : 100;
@@ -192,8 +192,9 @@ function pickDisc(retry) {
       byId(id).setAttribute('aria-pressed', Number(scale.value) === size && Module['videoFlags'] === flags);
     }
     let note = runningScale && runningScale !== Number(scale.value)
-      ? 'Save progress, reload and select the disc to change resolution.'
+      ? 'Still at ' + runningScale + '×. Save progress and reload for ' + scale.value + '×.'
       : runningScale ? 'Active resolution · ' + runningScale + '×' : 'Resolution is set when the game starts.';
+    if (revision) note += ' · Build ' + revision;
     try {
       localStorage.setItem(videoKey, JSON.stringify({
         scale: Number(scale.value), flags: Module['videoFlags'], brightness: light,
@@ -218,6 +219,11 @@ function pickDisc(retry) {
     runningScale = Number(scale.value);
     updateVideo();
     return runningScale;
+  };
+  Module['activeVideo'] = (build, actualScale) => {
+    revision = build;
+    runningScale = actualScale;
+    updateVideo();
   };
   updateVideo();
 
