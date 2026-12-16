@@ -2,12 +2,14 @@
 
 Run with Python Playwright, pycdlib, Pillow and Chromium installed.
 """
+import argparse
 import io
+import json
 import mimetypes
 import struct
-import sys
 from pathlib import Path
 from shutil import which
+from statistics import median
 from tempfile import TemporaryDirectory
 
 import pycdlib
@@ -15,9 +17,26 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 
-def write_test_disc(folder):
+def write_test_disc(folder, workload=None):
     # Set up a 320x240 display, fill it green, then spin in guest RAM.
-    code = [0x3c081f80]
+    base = entry = 0x80010000
+    code = []
+    if workload:
+        # Use the configured entry PC to trigger the boot handoff, which
+        # clears the dirty bitmap. Exercise a cross-page call twice, changing
+        # the return delay slot in RAM between calls. A stale instruction,
+        # lost delay slot or broken return prevents the green frame.
+        base, entry = 0x8007d800, 0x8007d8f4
+        sub = base + 2048
+        jal = 0x0c000000 | ((sub >> 2) & 0x03ffffff)
+        code.extend([
+            0x24020000, jal, 0x24420001,       # v0 = 0, call with v0 += 1
+            0x3c0a8008, 0x3c092442, 0x35290002,
+            0xad49e004,                        # overwrite sub + 4 with addiu v0,v0,2
+            jal, 0x24420001,                   # v0 = 2 + 1 + 2
+            0x24090005, 0x1449ffff, 0,         # spin if v0 != 5
+        ])
+    code.append(0x3c081f80)  # t0 = 0x1f800000 for the GP0 and GP1 registers
 
     def gpu(value, reg=0x1814):
         code.extend([0x3c090000 | (value >> 16), 0x35290000 | (value & 65535), 0xad090000 | reg])
@@ -26,12 +45,42 @@ def write_test_disc(folder):
         gpu(value)
     for value in (0x0200ff00, 0, 0x00f00140):
         gpu(value, 0x1810)
-    code.extend([0x1000ffff, 0])
+    if workload == 'memory':
+        # Fixed loop of SW, LW, ADDIU, ADDU, SLL, XOR, ANDI and OR.
+        code.extend([0x3c0a8010, 0x240b0055, 0x240c0064])
+        start = len(code)
+        for offset in range(0, 32, 4):
+            code.extend([0xad4b0000 + offset, 0x8d4d0000 + offset, 0x258c0001, 0x01ab7021,
+                         0x000e7840, 0x01ec5826, 0x316effff, 0x01cb5825])
+        code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0x256b0001])
+    elif workload == 'quads':
+        # Make an opaque red texture at (640,0) in VRAM and draw textured
+        # quads at (40,36)..(72,60). Leave the green center visible.
+        for value in (0xe3000000, 0xe403bd3f, 0xe5000000, 0x020000ff, 640, 0x00200020):
+            gpu(value, 0x1810)
+        code.extend([0x3c0a8010, 0x240b0055])
+        start = len(code)
+        for value in (0x2c808080, 0x00240028, 0, 0x00240048, 0x010a001f,
+                      0x003c0028, 0x001700, 0x003c0048, 0x00171f):
+            gpu(value, 0x1810)
+        # Mix in a bounded load/store loop between draw packets.
+        code.extend([0x240c0100, 0xad4b0000, 0x8d4d0000, 0x258cffff,
+                     0x01ac5826, 0x1580fffb, 0x256b0001])
+        code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0])
+    elif workload == 'calls':
+        # Cross the page boundary on each call. The branch alternates
+        # between taken and untaken as the subroutine increments v0 by 3.
+        code.extend([jal, 0x24420001, 0x304b0001, 0x11600002, 0x258c0001,
+                     0x018b6026, 0x1000fff9, 0x01ac6821])
+    else:
+        code.extend([0x1000ffff, 0])
     exe = bytearray(6144)
     exe[:8] = b'PS-X EXE'
-    for offset, value in [(0x10, 0x80010000), (0x18, 0x80010000), (0x1c, 4096), (0x30, 0x801ffff0)]:
+    for offset, value in [(0x10, entry), (0x18, base), (0x1c, 4096), (0x30, 0x801ffff0)]:
         struct.pack_into('<I', exe, offset, value)
-    struct.pack_into(f'<{len(code)}I', exe, 2048, *code)
+    struct.pack_into(f'<{len(code)}I', exe, 2048 + entry - base, *code)
+    if workload:
+        struct.pack_into('<II', exe, 2048 + sub - base, 0x03e00008, 0x24420001)  # jr ra, v0 += 1
     iso = pycdlib.PyCdlib()
     iso.new(interchange_level=1, vol_ident='DISC_TEST', sys_ident='PLAYSTATION')
     cnf = b'BOOT = cdrom:\\SLUS_007.97;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFFF0\r\n'
@@ -55,7 +104,7 @@ def write_test_disc(folder):
     (folder / 'demo.cue').write_text('FILE "demo.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
 
 
-def check(root, folder):
+def check(root, folder, workload=None, scale=1):
     requests = []
     origin = 'https://player.test/'
     assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'sunset.webp'}
@@ -77,6 +126,18 @@ def check(root, folder):
         page.goto(origin)
         picker = page.locator('#pickArea.picker input')
         picker.wait_for(state='attached')
+        if workload:
+            page.evaluate('''scale => {
+                const picker = document.getElementById('scale');
+                picker.value = String(scale);
+                picker.dispatchEvent(new Event('change'));
+                const report = Module.reportFrame;
+                window.samples = [];
+                Module.reportFrame = (...args) => {
+                    samples.push(args);
+                    return report(...args);
+                };
+            }''', scale)
         picker.set_input_files([folder / 'demo.cue', folder / 'demo.bin'])
         page.wait_for_selector('#launch', state='hidden')
         for _ in range(60):
@@ -87,12 +148,44 @@ def check(root, folder):
                 break
         else:
             raise AssertionError('Test program did not fill the screen green')
+        if workload:
+            if workload == 'quads':
+                rect = page.locator('#canvas').bounding_box()
+                point = (round(rect['x'] + rect['width'] * 56 / 320),
+                         round(rect['y'] + rect['height'] * 48 / 240))
+                r, g, b = Image.open(io.BytesIO(png)).convert('RGB').getpixel(point)
+                assert r > 220 and g < 25 and b < 25, (point, r, g, b)
+            # Discard two reporting intervals after the screenshot and boot.
+            page.evaluate('samples.length = 0')
+            page.wait_for_function('samples.length >= 8', polling=250)
+            samples = page.evaluate('samples.slice(2, 8)')
+            names = ['fps', 'speed', 'queue_ms', 'underrun_ms', 'dropped_ms', 'gap_ms',
+                     'work_ms', 'draw_ms', 'wait_ms', 'skipped', 'instructions']
+            # Guest instruction counts per NTSC tick on the pinned runtime.
+            # Catch skipped execution while allowing partial reporting windows.
+            expected = {'memory': 326804, 'calls': 564480, 'quads': 284970}[workload]
+            assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
+                       for row in samples), samples
+            surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
+            assert surface[0] * 3 == surface[1] * 4 and surface[0] >= 320 * scale, surface
+            medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
+            print(json.dumps(dict(workload=workload, scale=scale, canvas=surface,
+                                  medians=medians, samples=samples)), flush=True)
         assert set(requests) == {('GET', name) for name in assets}, requests
         browser.close()
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('root', type=Path)
+    parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
+    parser.add_argument('--benchmark', choices=['calls', 'memory', 'quads'],
+                        help='Report six steady-state samples after boot, using the configured entry PC')
+    args = parser.parse_args()
+    if args.scale != 1 and not args.benchmark:
+        parser.error('--scale requires --benchmark')
     with TemporaryDirectory() as tmp:
-        write_test_disc(Path(tmp))
-        check(Path(sys.argv[1]).resolve(), Path(tmp))
-        print('Disc-only player booted the test program locally.')
+        write_test_disc(Path(tmp), args.benchmark)
+        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale)
+        if not args.benchmark:
+            print('Disc-only player booted the test program locally.')

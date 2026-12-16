@@ -133,6 +133,30 @@ script checks the generated source manifest, BIOS registry and preload, and
 copies the license notices. Keep the noncommercial license terms in mind.
 Never stage the output of a personal game build.
 
+### Comparing disc-only builds
+
+Use the same Chromium version and machine, with one test running at a time.
+Run each command against both staged directories. Repeat in reverse order
+to check for background load and warm-up effects.
+
+```sh
+python3 web/test-disc-only.py build/hosted --benchmark memory
+python3 web/test-disc-only.py build/hosted --benchmark calls
+python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
+```
+
+All three tests boot an original test program at the configured game entry PC.
+They call a subroutine on another page, change its return delay slot in
+RAM, then check the new result before filling the screen green. The memory
+test loops over cached loads, stores and integer operations. The calls test
+stresses jumps, conditional branches and returns. The quads test submits
+textured draw packets between bounded memory loops and checks the result
+in the browser. Use `--scale 1` through `--scale 4` to isolate internal
+resolution from other preset options. Each test reports six samples
+after warm-up as JSON. Compare median `work_ms` at the same interpreted
+instruction count. `speed` is a fraction of real time. These synthetic workloads
+do not measure music quality or actual race FPS.
+
 ## Maintaining the port
 
 `runtime.cmake` copies selected files into the build directory and applies
@@ -140,6 +164,13 @@ Never stage the output of a personal game build.
 the new revision and configure a fresh build. The web target substitutes
 `psx_fiber.c` for the POSIX fiber implementation. Frame pacing yields through
 Asyncify, using a MessageChannel task when no timer delay is due.
+
+The hosted build has no generated game code. After the BIOS transfers
+control, the runtime clears the dirty-page bitmap. Disc-only mode keeps
+application RAM in the interpreter even when those bits are clear, so
+straight-line execution can continue locally. Kernel RAM, ROM and exits
+to the caller keep their standard checks. The interpreter skips native
+game entry lookups in this mode. Keep the adapter linked for BIOS dispatch.
 
 The browser build includes `compiled-cpu.h` only in generated game shards.
 It specializes deferred single-cycle charges and instruction-cache hits.
@@ -243,8 +274,10 @@ The two HD presets appear when the loaded player supports texture LOD.
 Pixel sharp, Crisp, High detail and Cinema are under **Advanced → More presets**.
 
 The Graphics panel and expanded meter show the source frame and canvas
-dimensions. A 320×240 scene at 2× produces a 640×480 frame. The larger
-canvas and final CSS fit preserve the 4:3 aspect ratio. Retina fit smooths
+dimensions. A 320×240 scene at 4× produces a 1280×960 frame. Once the
+display mode settles, the canvas matches that frame, saving an extra
+stretch to 2560×1920. A 640×480 scene can still use all 2560×1920 pixels
+at 4×. CSS fits the canvas to the screen at 4:3. Retina fit smooths
 only the last resize. Higher scales rasterize 4, 9 or 16 times as many
 pixels. Movies retain their original detail, as do pre-rendered backgrounds
 and texture artwork. Choose Crisp if the speed drops or audio breaks up.
