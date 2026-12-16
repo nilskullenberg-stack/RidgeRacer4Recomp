@@ -95,15 +95,18 @@
 +#endif
  }
 
-@@ -5301,5 +5337,29 @@
+@@ -5301,5 +5337,32 @@
  static void netplay_hold_last_present_tick(void);
 
 +extern "C" void web_scanout15(const GpuDisplayInfo*, uint32_t*, uint32_t, uint32_t);
 +extern "C" double web_wait_ms, web_decode_ms;
-+static bool web_every_frame;
++static bool web_every_frame, web_compare;
++static int web_last_nearest = -1;
++static int web_source_w, web_source_h, web_active_scale, web_movie;
 +static void web_apply_filters(int settings) {
 +    web_every_frame = (settings & 8) != 0;
 +    s_drc.elastic = (settings & 16) != 0;
++    web_compare = (settings & 32) != 0;
 +    settings &= 15;
 +    static int previous = -1;
 +    if (previous == settings) return;
@@ -125,13 +128,13 @@
 +    ++web_presents;
      uint64_t now;
      uint32_t gap;
-@@ -7063,4 +7123,5 @@
+@@ -7063,4 +7126,5 @@
      }
 
 +    WebDrawScope draw_scope;
      /* ---- Display from our VRAM ---- */
      probe_reached = 1;
-@@ -7109,4 +7170,16 @@
+@@ -7109,4 +7173,16 @@
              return ep;
          }
 +        // Under sustained display pressure omit at most one out of three
@@ -148,7 +151,14 @@
 +        } else skip_phase = 0;
          s_disabled_frame_presented = false;
          s_force_present_after_load = false;
-@@ -7281,9 +7354,5 @@
+@@ -7235,5 +7311,5 @@
+             active_scale = 1;
+         else
+-            active_scale = (g_video_scale > 1 && !di.depth24) ? g_video_scale : 1;
++            active_scale = (g_video_scale > 1 && !di.depth24 && !web_compare) ? g_video_scale : 1;
+
+         if (wide_present) {
+@@ -7281,9 +7357,5 @@
                  depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
              } else {
 -                for (uint32_t y = 0; y < h; y++) {
@@ -159,7 +169,31 @@
 +                web_scanout15(&di, sdl_pixel_buf, present_w, h);
              }
          }
-@@ -7529,5 +7598,107 @@
+@@ -7356,4 +7428,8 @@
+     int src_w = (int)present_w * active_scale;
+     int src_h = (int)present_h * active_scale;
++    web_source_w = src_w;
++    web_source_h = src_h;
++    web_active_scale = active_scale;
++    web_movie = depth24_frame;
+     if (local_viewport_crop_applied && src_w >= 2)
+         src_w /= 2;
+@@ -7418,11 +7494,10 @@
+      * into the pad/unwritten row. Restore AA scale mode for 15-bit frames. */
+     {
+-        static int s_sw_scale_nearest = -1;
+-        const int want_nearest = depth24_frame || !g_video_aa;
+-        if (s_sw_scale_nearest != want_nearest) {
++        const int want_nearest = depth24_frame || web_compare || !g_video_aa;
++        if (web_last_nearest != want_nearest) {
+             SDL_SetTextureScaleMode(sdl_texture,
+                                     want_nearest ? SDL_ScaleModeNearest
+                                                  : SDL_ScaleModeLinear);
+-            s_sw_scale_nearest = want_nearest;
++            web_last_nearest = want_nearest;
+         }
+     }
+@@ -7529,5 +7604,147 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -169,6 +203,38 @@
 +EM_ASYNC_JS(void, web_wait_for_visibility, (), {
 +    await Module['whenVisible']();
 +});
++
++// Vblank owns the software renderer. Only swap targets after the entire
++// replacement is ready, leaving native VRAM and the running game intact.
++static void web_resize(int scale) {
++    if (!g_gl_active && !g_vk_active && !netplay_cpu_auth_gpu() &&
++        sdl_renderer && sdl_window && sdl_texture) {
++        const int w = 640 * scale, h = PSX_DISPLAY_PRESENT_MAX_HEIGHT * scale;
++        auto *pixels = (uint32_t*)std::malloc((size_t)w * h * sizeof(uint32_t));
++        auto *texture = pixels ? SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888,
++                                                   SDL_TEXTUREACCESS_STREAMING, w, h) : nullptr;
++        if (texture) {
++            gr_set_scale(scale);
++            if (gr_scale() == scale) {
++                std::swap(sdl_texture, texture);
++                std::swap(sdl_pixel_buf, pixels);
++                g_video_scale = scale;
++                g_video_win_w = g_logical_w = w;
++                SDL_SetWindowSize(sdl_window, w, 480 * scale);
++                SDL_RenderSetLogicalSize(sdl_renderer, w, 480 * scale);
++                s_sw_hold_valid = 0;
++                s_force_present_after_load = true;
++                web_last_nearest = -1;
++                smooth_60_reset();
++            }
++            SDL_DestroyTexture(texture);
++        }
++        std::free(pixels);
++    }
++    EM_ASM({
++        Module['activeVideo'](UTF8ToString($0), $1);
++    }, WEB_REVISION, g_video_scale);
++}
 +
 +static void web_report_frame(bool resumed) {
 +    const double now = emscripten_get_now();
@@ -219,6 +285,9 @@
 +    const double idle = g_idle_skip_enabled <= 0 ? -1.0 :
 +        (g_idle_skip_cycles >= last_idle ? double(g_idle_skip_cycles - last_idle) / frames : 0);
 +    last_idle = g_idle_skip_cycles;
++    EM_ASM({
++        Module['sourceSize'] = ([$0, $1, $2, $3]);
++    }, web_source_w, web_source_h, web_active_scale, web_movie);
 +    web_reduce_presents = EM_ASM_INT({
 +        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 +    }, web_presents * 1000.0 / elapsed, speed, fill, missing, dropped,
@@ -238,9 +307,14 @@
 +        if (!savestate_submit_slot(slot, request > 0))
 +            psx_frontend_on_savestate_notify(request < 0, slot, 0);
 +    }
-+    web_apply_filters(EM_ASM_INT({
-+        return Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0);
-+    }));
++    const int video = EM_ASM_INT({
++        return Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0) |
++               (Module['compareNative'] ? 32 : 0) | (Module['requestedScale'] << 8);
++    });
++    web_apply_filters(video);
++    const int requested = video >> 8;
++    if (requested >= 1 && requested <= SW_MAX_INTERNAL_SCALE && requested != g_video_scale)
++        web_resize(requested);
 +    if (web_every_frame) web_reduce_presents = false;
 +    web_frame_paced = 0;
 +    web_present_frame();
@@ -267,7 +341,7 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -11327,4 +11498,7 @@
+@@ -11327,4 +11544,7 @@
                  extern int g_idle_skip_enabled;
                  const char *idle_env = std::getenv("PSX_IDLE_SKIP");
 +                // Opt in per launch. The scheduler still guards event boundaries.
@@ -275,26 +349,26 @@
 +                    idle_env = "1";
                  g_idle_skip_enabled = idle_env
                      ? (idle_env[0] == '1' ? 1 : 0)
-@@ -12182,4 +12356,5 @@
+@@ -12182,4 +12402,5 @@
      };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-@@ -12191,4 +12366,5 @@
+@@ -12191,4 +12412,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13256,4 +13432,6 @@
+@@ -13256,4 +13478,6 @@
       * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
       * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
 +    // Allocate the matching render targets once, after disc selection.
 +    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
      if (g_video_scale < 1) g_video_scale = 1;
      if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
-@@ -13283,5 +13461,8 @@
+@@ -13283,5 +13507,8 @@
      const int requested_scale = g_video_scale;
      g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
 -    gr_set_texture_filter(g_video_texfilter);
@@ -304,14 +378,14 @@
 +    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
      /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
       * with both off every setter below leaves the tracking caches disabled and
-@@ -13605,5 +13786,5 @@
+@@ -13605,5 +13832,5 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -13617,4 +13798,9 @@
+@@ -13617,4 +13844,9 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // Recover from short production stalls before the queue empties.
@@ -321,16 +395,28 @@
 +                cfg.slew_pp_per_s = 3.0;
                  if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
              }
-@@ -13650,4 +13836,8 @@
+@@ -13634,5 +13866,7 @@
+ #endif
+
+-    Uint32 win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
++    // The shell fits the canvas with CSS. SDL_WINDOW_RESIZABLE would replace
++    // the backing store with CSS dimensions and lose supersampled detail.
++    Uint32 win_flags = SDL_WINDOW_SHOWN;
+     if (g_video_renderer == 1) {
+         configure_core_gl_context_attributes();
+@@ -13650,6 +13884,9 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
+-    int game_w = g_video_win_w, game_h = 0;
+-    clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
 +    // Let the browser scale to the viewport instead of asking SDL to
 +    // composite a full desktop-sized buffer for every low-resolution frame.
 +    g_video_win_w = 640 * g_video_scale;
 +    g_video_win_w_explicit = true;
-     int game_w = g_video_win_w, game_h = 0;
-     clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
-@@ -14077,4 +14267,11 @@
++    int game_w = g_video_win_w, game_h = 480 * g_video_scale;
+     sdl_window = SDL_CreateWindow(
+         window_title.c_str(),
+@@ -14077,4 +14314,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
@@ -492,7 +578,51 @@
 +    if (!raw_texture && (mod_r != 16 || mod_g != 16 || mod_b != 16)) {
          int tr = (texel >>  0) & 0x1F;
          int tg = (texel >>  5) & 0x1F;
-@@ -736,7 +754,5 @@
+@@ -479,28 +497,25 @@
+ /* ------------------------------------------------------------------ */
+
++static void hr_rebuild_from_vram(void);
++
+ void sw_renderer_set_scale(int scale) {
+     if (scale < 1) scale = 1;
+     if (scale > SW_MAX_INTERNAL_SCALE) scale = SW_MAX_INTERNAL_SCALE;
+
+-    if (g_hr) { free(g_hr); g_hr = NULL; }
+-    /* Wide compositor surfaces are scale-sized; drop them so they re-allocate
+-     * at the new scale on next use (gpu re-configures native-wide after this). */
++    /* Keep the last working mirror if a live resize runs out of memory.
++     * Seed the new one with the existing textures and display buffers. */
++    uint16_t *next = NULL;
++    if (scale > 1) {
++        next = (uint16_t *)calloc((size_t)VRAM_WIDTH * VRAM_HEIGHT * scale * scale,
++                                  sizeof(uint16_t));
++        if (!next) return;
++    }
++    free(g_hr);
++    g_hr = next;
+     wide_free_all();
+-
+     g_scale = scale;
+-    if (scale > 1) {
+-        g_hr_w = VRAM_WIDTH * scale;
+-        g_hr_h = VRAM_HEIGHT * scale;
+-        g_hr = (uint16_t *)calloc((size_t)g_hr_w * (size_t)g_hr_h, sizeof(uint16_t));
+-        if (!g_hr) {
+-            /* Allocation failed — fall back to native rendering. */
+-            g_scale = 1;
+-            g_hr_w = VRAM_WIDTH;
+-            g_hr_h = VRAM_HEIGHT;
+-        }
+-    } else {
+-        g_hr_w = VRAM_WIDTH;
+-        g_hr_h = VRAM_HEIGHT;
+-    }
++    g_hr_w = VRAM_WIDTH * scale;
++    g_hr_h = VRAM_HEIGHT * scale;
++    if (g_hr) hr_rebuild_from_vram();
+ }
+
+@@ -736,7 +751,5 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 -        for (int x = sx; x < ex; x++) {
@@ -501,7 +631,7 @@
 +        web_flat_span(t, y, sx, ex, color);
      }
  }
-@@ -1254,7 +1270,5 @@
+@@ -1254,7 +1267,5 @@
          int ex = min_i(x + w - 1, t->cx2);
 
 -        for (int px = sx; px <= ex; px++) {
@@ -510,7 +640,7 @@
 +        web_flat_span(t, py, sx, ex + 1, color);
      }
  }
-@@ -1304,4 +1318,29 @@
+@@ -1304,4 +1315,29 @@
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage) {
 +    /* Native nearest-neighbour sprites. Keep reads interleaved with writes
@@ -540,6 +670,28 @@
 +    }
      int s = t->s;
      for (int row = 0; row < h; row++) {
+@@ -1729,9 +1765,16 @@
+         uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
+
+-        for (int col = 0; col < out_w; col++) {
+-            int vx = (hx + col) % g_hr_w;
+-            dst[col] = rgb555_to_argb(src[vx]);
+-            count++;
+-        }
++        /* Split only at the VRAM boundary. Contiguous runs let Wasm SIMD
++         * convert RGB555 without a variable division for every pixel. */
++        int col = 0, vx = hx % g_hr_w;
++        while (col < out_w) {
++            int n = g_hr_w - vx;
++            if (n > out_w - col) n = out_w - col;
++            for (int i = 0; i < n; ++i)
++                dst[col+i] = rgb555_to_argb(src[vx+i]);
++            col += n;
++            vx = 0;
++        }
++        count += out_w;
+     }
+
 --- a/src/dirty_ram_interp.c
 +++ b/src/dirty_ram_interp.c
 @@ -1496,4 +1496,18 @@

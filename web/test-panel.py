@@ -79,6 +79,8 @@ def check_panel(page):
     html = html.replace("{{{ SCRIPT }}}", f"<script>{script}</script>")
     page.route("http://localhost/**", lambda route: route.fulfill(
         body=html, content_type="text/html"))
+    page.route("http://localhost/sunset.webp", lambda route: route.fulfill(
+        path=web / "sunset.webp", content_type="image/webp"))
     page.goto("http://localhost/")
     check_picker(page)
     page.evaluate("""() => {
@@ -106,7 +108,10 @@ def check_panel(page):
     page.click("#graphics")
     page.evaluate("Module.activeVideo('abc1234', 1)")
     note = page.locator("#videoNote")
-    assert "Still at 1×" in note.inner_text() and "Build abc1234" in note.inner_text()
+    assert "Using 1×" in note.inner_text() and "Build abc1234" in note.inner_text()
+    assert page.evaluate("Module.requestedScale === 1")
+    page.select_option("#scale", "2")
+    assert "Switching to 2×" in note.inner_text()
     page.evaluate("Module.activeVideo('abc1234', 2)")
     assert "Active resolution · 2×" in note.inner_text()
     page.check("#allFrames")
@@ -114,7 +119,34 @@ def check_panel(page):
     assert all(page.evaluate("Module.reportFrame(36, .60, 5, 400, 0, 45, 22, 5, .8, 0)") == 0
                for _ in range(3))
     page.click("#performance")
-    assert "reload for 1×" in note.inner_text() and "Build abc1234" in note.inner_text()
+    assert "Switching to 1×" in note.inner_text() and "Build abc1234" in note.inner_text()
+    for name, size, flags in [("ultra", 3, 0), ("cinema", 3, 3), ("maximum", 4, 0)]:
+        page.click("#" + name)
+        assert page.evaluate("[Module.requestedScale, Module.videoFlags]") == [size, flags]
+        assert page.locator(".presets [aria-pressed=true]").count() == 1
+        page.evaluate("size => Module.activeVideo('abc1234', size)", size)
+    page.evaluate("Module.sourceSize = [1280, 960, 4, 0]")
+    page.evaluate("Module.reportFrame(59.94, 1, 120, 0, 0, 50)")
+    assert "1280×960" in page.inner_text("#sourceInfo")
+    page.click("#compare")
+    assert page.evaluate("Module.compareNative && Module.videoScale() === 4")
+    page.wait_for_function("!Module.compareNative", timeout=4000)
+    assert "Selected · 4×" in page.inner_text("#preview")
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#preview", state="hidden")
+    page.click("#graphics")
+    page.evaluate("Module.sourceSize = [320, 192, 1, 1]")
+    page.evaluate("Module.reportFrame(59.94, 1, 120, 0, 0, 50)")
+    assert "Movie · native" in page.inner_text("#sourceInfo")
+    page.check("#scanlines")
+    page.locator("#contrast").fill("110")
+    page.locator("#saturation").fill("80")
+    page.reload()
+    assert page.evaluate("Module.videoScale() === 4 && !document.getElementById('raster').hidden")
+    assert "saturate(" in page.evaluate("Module.canvas.style.filter")
+    page.click("#graphics")
+    page.click("#restoreVideo")
+    assert page.locator("#raster").is_hidden()
     page.reload()
     assert page.evaluate("Module.videoScale()") == 1
     assert page.evaluate("Module.videoFlags") == 1

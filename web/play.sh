@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local build and loopback-only server for the v1 web release.
+# Local build and loopback-only server for the Web 2.0 release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -10,9 +10,36 @@ serve() {
     echo "Open http://127.0.0.1:8080/ in Chrome. Press Ctrl+C to stop."
     exec python3 -m http.server 8080 --bind 127.0.0.1 --directory build/web
 }
+jobs=${JOBS:-4}
+build_web() {
+    local out=$1
+    emcmake cmake -S . -B "$out" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$out" --target psx-runtime --parallel "$jobs"
+}
 case "${1:-}" in
     --serve) serve ;;
-    --help) echo 'bash web/play.sh [--serve]   First build reads one CUE and its BIN from input/.'; exit ;;
+    --rebuild)
+        # Reuse the user's generated sources. This task needs no new upload.
+        [[ -s bios-generated/OpenBIOS_full.c && -s bios-generated/OpenBIOS_dispatch.c ]] &&
+            compgen -G 'generated/*_dispatch.c' >/dev/null ||
+            fail 'No prepared game and OpenBIOS sources. Open the original Codespace or see web/README.md.'
+        if ! command -v emcmake >/dev/null; then
+            for sdk in "$HOME/emsdk" ../emsdk; do
+                if [[ -f "$sdk/emsdk_env.sh" ]]; then
+                    set +u  # SDK scripts may check unset shell variables.
+                    source "$sdk/emsdk_env.sh"
+                    set -u
+                    break
+                fi
+            done
+        fi
+        command -v emcmake >/dev/null || fail 'Activate the Emscripten SDK. See web/README.md.'
+        out=build/web
+        if [[ -f build-web-optimized/CMakeCache.txt ]]; then out=build-web-optimized; fi
+        build_web "$out"
+        echo "Ready. Download index.js, index.wasm and index.data together from $out/."
+        exit ;;
+    --help) echo 'bash web/play.sh [--serve|--rebuild]   First build reads one CUE and its BIN from input/.'; exit ;;
     '') ;;
     *) fail "Unknown option. Try --help." ;;
 esac
@@ -47,7 +74,6 @@ else
     [[ $(git -C psxrecomp rev-parse HEAD) == "$pin" ]] || fail 'Unexpected PSXRecomp version.'
     git -C psxrecomp submodule update --init --recursive
 fi
-jobs=${JOBS:-4}
 tools="$PWD/build/release-tools"
 cmake -S psxrecomp/recompiler -B "$tools" -DCMAKE_BUILD_TYPE=Release -DPSXRECOMP_ENABLE_CHD=OFF
 cmake --build "$tools" --target psxrecomp-game psxrecomp-bios --parallel "$jobs"
@@ -58,6 +84,5 @@ cp build/prepared/SLUS_007.97 input/
 "$tools/psxrecomp-game" --config game.toml
 mkdir bios-generated
 ln -s ../psxrecomp/generated/OpenBIOS_{full,dispatch}.c bios-generated/
-emcmake cmake -S . -B build/web -DCMAKE_BUILD_TYPE=Release
-cmake --build build/web --target psx-runtime --parallel "$jobs"
+build_web build/web
 serve

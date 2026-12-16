@@ -9,9 +9,9 @@ function pickDisc(retry) {
     area.innerHTML = `
       <div class="eyebrow">Disc selection</div>
       <h1>Load your disc</h1>
-      <p>Choose the CUE and all its BIN tracks together, or drop them here.</p>
-      <label class="choose">Choose files<input type="file" accept=".bin,.cue" multiple></label>
-      <small>Files stay on this device.</small>
+      <p>Select the <b>.cue</b> file and all its <b>.bin</b> tracks together, or drop them here.</p>
+      <label class="choose">Choose disc files<input type="file" accept=".bin,.cue" multiple></label>
+      <small>Use your own US disc. Files stay on this device.</small>
       <div role="status"></div>`;
     const input = area.querySelector('input');
     const status = area.querySelector('[role=status]');
@@ -161,70 +161,124 @@ function pickDisc(retry) {
   }
   byId('reset').onclick = () => { keys = defaults.slice(); save(); };
   byId('done').onclick = () => panel.close();
+  // Keep the v1 key so personal display, audio and overlay choices migrate.
   const videoKey = 'r4.graphics.v1';
   const scale = byId('scale');
+  const edge = byId('edge');
   const filters = ['linear', 'textures', 'blend', 'allFrames'].map(byId);
-  const brightness = byId('brightness');
+  const levels = ['brightness', 'contrast', 'saturation'].map(byId);
   const color = byId('color');
   const showMeter = byId('showMeter');
   const adaptiveAudio = byId('adaptiveAudio');
-  const presets = {performance: [1, 1], classic: [1, 0], quality: [2, 3]};
-  let runningScale, revision;
+  const scanlines = byId('scanlines');
+  // Scale, SDL filter flags, browser-only smoothing. Picture and audio are
+  // independent, so switching a rendering preset preserves calibration.
+  const presets = {
+    performance: [1, 1, false], classic: [1, 0, false], crisp: [1, 0, true],
+    hd: [2, 0, true], quality: [2, 3, false], ultra: [3, 0, true],
+    cinema: [3, 3, false], maximum: [4, 0, true]
+  };
+  let runningScale, revision, previewTimer;
+  Module['liveVideo'] = true;
   function setVideo(value) {
-    scale.value = value.scale === 2 ? '2' : '1';
-    brightness.value = Number.isFinite(value.brightness) ? value.brightness : 100;
+    scale.value = [2, 3, 4].includes(value.scale) ? String(value.scale) : '1';
+    for (const el of levels) el.value = Number.isFinite(value[el.id]) ? value[el.id] : 100;
     color.value = ['soft', 'vivid'].includes(value.color) ? value.color : 'standard';
     showMeter.checked = value.showMeter !== false;
     adaptiveAudio.checked = value.adaptiveAudio === true;
+    scanlines.checked = value.scanlines === true;
+    edge.checked = value.edge === true;
     const bits = Number.isInteger(value.flags) ? value.flags : 1;
     filters.forEach((el, i) => { el.checked = !!(bits & (1 << i)); });
   }
-  function updateVideo() {
-    Module['videoFlags'] = filters.reduce((bits, el, i) => bits | (Number(el.checked) << i), 0);
-    canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
-    const light = Number(brightness.value);
-    byId('light').textContent = light + '%';
-    const tone = {standard: '', vivid: 'contrast(1.08) saturate(1.2)', soft: 'contrast(.94) saturate(.85)'};
-    canvas.style.filter = [light === 100 ? '' : 'brightness(' + light + '%)', tone[color.value]].join(' ').trim() || 'none';
-    byId('meter').hidden = !showMeter.checked || !byId('meter').textContent;
+  function updateVideo(failed = false) {
+    const size = Number(scale.value);
+    const flags = filters.reduce((bits, el, i) => bits | (Number(el.checked) << i), 0);
+    Module['videoFlags'] = flags;
+    Module['requestedScale'] = size;
     Module['adaptiveAudio'] = adaptiveAudio.checked;
-    for (const [id, [size, flags]] of Object.entries(presets)) {
-      byId(id).setAttribute('aria-pressed', Number(scale.value) === size && Module['videoFlags'] === flags);
+    edge.disabled = filters[0].checked;
+    if (edge.disabled) edge.checked = false;
+    canvas.classList.toggle('edge', edge.checked);
+    canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
+    const tone = {standard: '', vivid: 'contrast(1.08) saturate(1.2)', soft: 'contrast(.94) saturate(.85)'};
+    const values = {scale: size, flags, edge: edge.checked, color: color.value,
+      showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked, scanlines: scanlines.checked};
+    const picture = [tone[color.value]];
+    for (const el of levels) {
+      values[el.id] = Number(el.value);
+      el.nextElementSibling.value = el.value + '%';
+      if (el.value !== '100') {
+        const name = el.id === 'saturation' ? 'saturate' : el.id;
+        picture.push(name + '(' + el.value + '%)');
+      }
     }
-    let note = runningScale && runningScale !== Number(scale.value)
-      ? 'Still at ' + runningScale + '×. Save progress and reload for ' + scale.value + '×.'
-      : runningScale ? 'Active resolution · ' + runningScale + '×' : 'Resolution is set when the game starts.';
+    canvas.style.filter = picture.join(' ').trim() || 'none';
+    byId('raster').hidden = !scanlines.checked;
+    byId('meter').hidden = !showMeter.checked || !byId('meter').textContent;
+    for (const [id, [factor, bits, smooth]] of Object.entries(presets)) {
+      byId(id).setAttribute('aria-pressed', size === factor && flags === bits && smooth === edge.checked);
+    }
+    const pending = runningScale && runningScale !== size;
+    byId('compare').disabled = !runningScale || !!pending || size === 1;
+    byId('cost').textContent = size === 1 ? 'Original 3D resolution' : size * size + '× as many 3D pixels';
+    let note = failed ? 'Could not allocate the selected resolution. Using ' + size + '×.'
+      : pending ? 'Switching to ' + size + '×…'
+      : runningScale ? 'Active resolution · ' + runningScale + '×' : 'Starts at ' + size + '×. You can change it during play.';
     if (revision) note += ' · Build ' + revision;
-    try {
-      localStorage.setItem(videoKey, JSON.stringify({
-        scale: Number(scale.value), flags: Module['videoFlags'], brightness: light,
-        color: color.value, showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked
-      }));
-    } catch { note += ' Browser storage unavailable.'; }
+    try { localStorage.setItem(videoKey, JSON.stringify(values)); }
+    catch { note += ' Browser storage unavailable.'; }
     byId('videoNote').textContent = note;
   }
-  try { setVideo(JSON.parse(localStorage.getItem(videoKey)) || {}); }
-  catch { setVideo({}); }
-  for (const control of [scale, color, showMeter, adaptiveAudio, ...filters]) control.onchange = updateVideo;
-  brightness.oninput = updateVideo;
-  for (const [id, [size, flags]] of Object.entries(presets)) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(videoKey)) || {};
+    if (saved.edge === undefined) saved.edge = localStorage.getItem('r4.edge') === '1';
+    setVideo(saved);
+  } catch { setVideo({}); }
+  for (const control of [scale, color, showMeter, adaptiveAudio, scanlines, edge, ...filters])
+    control.onchange = () => updateVideo();
+  for (const el of levels) el.oninput = () => updateVideo();
+  for (const [id, [factor, bits, smooth]] of Object.entries(presets)) {
     byId(id).onclick = () => {
-      scale.value = String(size);
-      filters.forEach((el, i) => { el.checked = !!(flags & (1 << i)); });
+      scale.value = String(factor);
+      edge.checked = smooth;
+      filters.forEach((el, i) => { el.checked = !!(bits & (1 << i)); });
       updateVideo();
     };
   }
   byId('restoreVideo').onclick = () => { setVideo({}); updateVideo(); };
-  Module['videoScale'] = () => {
-    runningScale = Number(scale.value);
-    updateVideo();
-    return runningScale;
-  };
+  Module['videoScale'] = () => Module['requestedScale'];
   Module['activeVideo'] = (build, actualScale) => {
     revision = build;
     runningScale = actualScale;
-    updateVideo();
+    const failed = actualScale !== Number(scale.value);
+    if (failed) scale.value = String(actualScale);
+    updateVideo(failed);
   };
+  // Compare the authoritative framebuffer with its hi-res mirror. Keep both
+  // rendering, then return to the panel without reallocating or saving 1×.
+  function finishComparison() {
+    clearTimeout(previewTimer);
+    Module['compareNative'] = false;
+    panel.classList.remove('comparing');
+    byId('preview').hidden = true;
+  }
+  byId('compare').onclick = () => {
+    if (panel.classList.contains('comparing')) return;
+    panel.classList.add('comparing');
+    const label = byId('preview');
+    label.hidden = false;
+    label.textContent = 'Original · 1×';
+    Module['compareNative'] = true;
+    previewTimer = setTimeout(() => {
+      Module['compareNative'] = false;
+      label.textContent = 'Selected · ' + runningScale + '×';
+      previewTimer = setTimeout(finishComparison, 2000);
+    }, 2000);
+  };
+  panel.addEventListener('close', finishComparison);
+  window.addEventListener('blur', finishComparison);
+  document.addEventListener('visibilitychange', finishComparison);
   updateVideo();
 
   function showPage(page) {

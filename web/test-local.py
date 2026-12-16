@@ -28,9 +28,12 @@ with sync_playwright() as pw:
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('https://example.test/', lambda route: route.fulfill(
         content_type='text/html', body=(WEB / 'shell.html').read_text()))
+    page.route('https://example.test/sunset.webp', lambda route: route.fulfill(
+        path=WEB / 'sunset.webp', content_type='image/webp'))
     page.goto('https://example.test/')
+    assert page.evaluate("document.querySelector('.poster').naturalWidth > 0")
     page.on('request', lambda request: errors.append(request.url)
-            if request.url.startswith(('http:', 'https:')) and request.url != 'https://example.test/' else None)
+            if request.url.startswith(('http:', 'https:')) and request.url not in ('https://example.test/', 'https://example.test/sunset.webp') else None)
     page.context.set_offline(True)
 
     picker = page.locator('#pickArea input')

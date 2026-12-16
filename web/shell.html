@@ -3,111 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ridge Racer Type 4 · Web 1.0</title>
+<title>Ridge Racer Type 4 · Web 2.0</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101115'/%3E%3Cpath d='M4 24L12 8M12 24L20 8M20 24L28 8' stroke='%23ffd143' stroke-width='4'/%3E%3C/svg%3E">
 <style>
-:root { color-scheme:dark; --gold:#ffd143; --line:#393b43; --muted:#b9bcc5; --surface:#1b1d22 }
+:root { color-scheme:dark; --gold:#ffcf36; --line:#36373e; --muted:#b7b8c2; --surface:#191a20 }
 * { box-sizing:border-box }
 body { margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column;
-  background:#101115; color:#fafafa; font:15px/1.45 system-ui,sans-serif }
-header,nav,.row,.presets,.setting { display:flex; align-items:center; gap:8px }
-header { padding:14px 3vw; justify-content:space-between; flex-wrap:wrap; border-bottom:1px solid #ffffff13 }
+  background:#101115; color:#fafafa; font:15px/1.5 system-ui,sans-serif }
+header,nav,.row,.monitor,.files { display:flex; align-items:center; gap:8px }
+header { padding:15px 3vw; border-bottom:1px solid #ffffff16; flex-wrap:wrap }
 strong { font:italic 950 18px system-ui; letter-spacing:-.6px; text-transform:uppercase }
 strong::before,.eyebrow::before { content:""; display:inline-block; width:21px; height:.8em; margin-right:10px;
   background:repeating-linear-gradient(90deg,var(--gold) 0 5px,transparent 5px 8px); transform:skewX(-22deg) }
+.version { color:#b2b3bd; border-left:1px solid var(--line); padding-left:14px;
+  margin-left:6px; font:600 11px monospace; letter-spacing:.1em }
+header nav { margin-left:auto }
+header svg { width:17px; height:17px; margin-right:8px; fill:none; stroke:currentColor;
+  stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; vertical-align:-3px }
+header button:disabled { display:none }
 em,.eyebrow { color:var(--gold) }
 button,select,.choose { font:inherit; font-size:14px; font-weight:650; border:1px solid var(--line);
-  color:white; background:#24262d; border-radius:8px; padding:9px 14px; cursor:pointer }
+  color:white; background:#24252c; border-radius:8px; padding:9px 14px; cursor:pointer }
 button:hover:not(:disabled),select:hover { border-color:#9296a3; background:#30323a }
 button:disabled { opacity:.45; cursor:default }
 :focus-visible,.choose:has(input:focus-visible) { outline:3px solid #fff; outline-offset:3px }
-button[aria-pressed=true],.waiting { color:var(--gold); background:#373025; border-color:#a78730 }
+button[aria-pressed=true],.waiting { color:var(--gold); background:#393124; border-color:#b39030 }
 #full,#done,.choose { background:var(--gold); color:#141416; border-color:transparent }
 #full:hover,#done:hover,.choose:hover { background:#ffe27d }
 nav { justify-content:flex-end; flex-wrap:wrap }
 main { position:relative; flex:1; min-height:0; display:grid; place-items:center; overflow:hidden; background:black }
-canvas { position:absolute; width:var(--w,100%) !important; height:var(--h,100%) !important; object-fit:contain; outline:none }
-#launch { position:absolute; inset:0; background:radial-gradient(ellipse at 68% 55%,#292931,#101115 67%);
-  display:grid; place-items:center; overflow:auto; padding:24px }
-#launch[hidden] { display:none }
-.garage { display:grid; grid-template-columns:1fr 1fr; width:min(100%,900px); overflow:hidden;
-  border-radius:20px; border:1px solid #ffffff24; background:var(--surface); box-shadow:0 25px 90px #0007 }
-.art { position:relative; overflow:hidden; min-height:420px; background:#ffcc36; color:#17181c }
-.art svg { position:absolute; width:100%; height:100%; inset:0 }
-.art b { position:absolute; top:7%; left:7%; font:italic 1000 clamp(68px,9vw,114px)/1 system-ui; letter-spacing:-.09em }
-.art span { position:absolute; bottom:6%; left:8%; font:700 12px monospace; letter-spacing:2px; color:var(--gold) }
-#pickArea { padding:clamp(24px,4vw,50px); align-self:center }
-.eyebrow { font:700 12px monospace; letter-spacing:1.8px; text-transform:uppercase }
-h1,h2 { line-height:1.1; letter-spacing:-.045em; margin:18px 0 12px }
-h1 { font-size:clamp(32px,4vw,46px) }
-p,#notice,small { color:var(--muted) }
-.choose { position:relative; display:flex; align-items:center; justify-content:space-between; font-size:16px; padding:15px 18px; margin:24px 0 12px }
-.choose::after { content:"+"; font-size:19px }
-.choose input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
-.choose:has(input:disabled) { opacity:.6 }
-#pickArea [role=status] { overflow-wrap:anywhere; margin-top:10px; color:var(--gold); font-size:14px }
-.garage.drag { outline:3px dashed var(--gold); outline-offset:5px }
-dialog { color:white; background:var(--surface); border:1px solid #ffffff29; border-radius:16px;
-  padding:0 22px 22px; width:min(94vw,520px); max-height:88dvh; overscroll-behavior:contain;
-  box-shadow:0 18px 60px #0009 }
-dialog::backdrop { background:#05060ad9 }
-#panel > nav { position:sticky; top:0; background:var(--surface); z-index:2; padding:18px 0 12px; border-bottom:1px solid var(--line) }
-#panel nav button { padding:8px 10px; font-size:14px }
-#done { margin-left:auto }
-#panel p { font-size:14px; margin:12px 0 }
-.row,.setting,#videoPage label { padding:9px 0; border-bottom:1px solid #ffffff12 }
-.row span { flex:1 }
-.row button { width:25%; padding:7px 2px; overflow-wrap:anywhere }
-#slots small,.setting small { display:block; font-size:12px }
-#slots .row:has(button:not(:disabled) + button:not(:disabled)) span { color:var(--gold) }
-#keyPage nav { margin-top:14px }
-#videoPage label { display:flex; align-items:center; gap:12px; cursor:pointer }
-#videoPage input { width:18px; height:18px; flex:none; margin:0; accent-color:var(--gold) }
-#videoPage select { margin-left:auto; min-width:0 }
-#videoPage input[type=range] { flex:1; width:80px }
-#videoNote { color:var(--gold); font-size:13px }
-.presets { margin:16px 0 8px }
-.presets button { flex:1; padding:10px 2px; font-size:13px }
-#meter,#quick { position:absolute; top:12px; z-index:1; background:#101116e8;
-  border:1px solid #ffffff30; padding:6px 10px }
-#meter { right:12px; max-width:calc(100% - 24px); font:600 12px/1.65 monospace; white-space:pre-line;
-  text-align:right; color:var(--gold); font-variant-numeric:tabular-nums }
-#quick { left:12px; display:none }
-main:fullscreen #quick { display:block }
-@media(max-width:740px) {
-  header { justify-content:center; padding:9px; gap:8px }
-  nav { gap:5px; justify-content:center }
-  button,#panel nav button { padding:8px; font-size:12px }
-  #panel { padding:0 12px 16px }
-  #panel > nav { padding-top:12px }
-  .garage { grid-template-columns:1fr; max-width:440px }
-  .art { min-height:128px }
-  .art span { display:none }
-  #launch { padding:14px }
-  #pickArea { padding:22px }
-  .presets button { font-size:12px }
-  #meter { font-size:11px }
-}
-@media(max-height:520px) {
-  .art { display:none }
-  .garage { display:block; max-width:500px }
-  #pickArea { padding:16px }
-  #launch { padding:10px }
-  h1 { margin:6px 0; font-size:26px }
-  .choose { margin:12px 0; padding:10px }
-}
-
-/* Keep the source pixels crisp at the first scale, then use the compositor
-   for fractional sizes on Retina displays. */
+canvas,#raster { position:absolute; width:var(--w,100%) !important; height:var(--h,100%) !important; object-fit:contain; outline:none }
 #canvas.edge { image-rendering:auto !important }
-#launch { background:radial-gradient(ellipse at 34% 40%,#282329,transparent 62%),#0c0d12 }
-.garage { width:min(100%,984px); grid-template-columns:1.12fr 1fr; border-radius:22px }
-.art { min-height:480px }
-.art svg { height:100% }
-#cover { position:absolute; inset:0; width:100%; height:100%; object-fit:cover }
-.art:has(#cover:not([hidden])) b { color:white; text-shadow:0 3px 18px #0008 }
-.art b,.art span { pointer-events:none }
-.art span { bottom:23%; background:#121218de; padding:6px 10px; border-radius:5px }
+#raster { pointer-events:none; background:repeating-linear-gradient(transparent 0 2px,#0004 2px 3px) }
+#launch { position:absolute; inset:0; overflow:auto; display:flex; padding:28px;
+  background:radial-gradient(ellipse at 32% 43%,#3b2921aa,transparent 59%),
+    repeating-linear-gradient(118deg,#ffffff03 0 1px,transparent 1px 54px),#0d0e12 }
+#launch[hidden] { display:none }
+.garage { display:grid; grid-template-columns:1.07fr 1fr; width:min(100%,1060px); margin:auto;
+  flex:none; overflow:hidden; border-radius:20px; border:1px solid #ffffff24;
+  background:linear-gradient(140deg,#23242a,#15161b); box-shadow:0 28px 85px #0008 }
+.garage.drag { outline:3px dashed var(--gold); outline-offset:5px }
+.art { position:relative; overflow:hidden; min-height:clamp(420px,45vw,548px); background:#ffc446; color:#17181c }
+.poster,#cover { position:absolute; inset:0; width:100%; height:100%; object-fit:cover }
+.art b,.art span { position:absolute; top:6%; left:7%; pointer-events:none }
+.art b { font:italic 1000 clamp(82px,10vw,122px)/.92 system-ui; letter-spacing:-.045em; transform:skewX(-6deg) }
+.art span { top:28%; left:8%; font:800 11px monospace; letter-spacing:1px }
+.art:has(#cover:not([hidden])) :is(b,span) { display:none }
 .photoBar { position:absolute; inset:auto 0 0; padding:32px 6% 5%; display:flex; align-items:center;
   gap:8px; background:linear-gradient(transparent,#0b0c10ee) }
 .photoBar button,.import { background:#121217e8; border:1px solid #ffffff45; border-radius:7px;
@@ -117,59 +58,120 @@ main:fullscreen #quick { display:block }
 .import:focus-within { outline:2px solid white }
 #strip { display:flex; gap:5px; margin-left:auto }
 #strip button { padding:2px }
-#strip img { width:48px; height:36px; display:block; object-fit:cover; border-radius:4px }
+#strip img { width:42px; height:34px; display:block; object-fit:cover; border-radius:4px }
 #strip button[aria-pressed=true] { border-color:var(--gold) }
-#photoStatus:not(:empty) { position:absolute; bottom:18px; left:50%; transform:translateX(-50%);
-  background:#111218f5; padding:10px 16px; font-size:13px; border-radius:8px; pointer-events:none; z-index:4 }
+#photoStatus:not(:empty),#preview { position:absolute; bottom:18px; left:50%; transform:translateX(-50%);
+  background:#111218f5; padding:10px 16px; font-size:14px; border-radius:8px; pointer-events:none; z-index:4 }
+#preview { font-weight:750; color:var(--gold) }
+#pickArea { padding:clamp(28px,4vw,56px); align-self:center; min-width:0 }
+.eyebrow,h3 { font:700 12px monospace; letter-spacing:1.6px; text-transform:uppercase }
+h1,h2 { line-height:1.1; letter-spacing:-.045em; margin:18px 0 12px }
+h1 { font-size:clamp(30px,3.65vw,47px); font-weight:850; font-style:italic }
+p,#notice,small { color:var(--muted) }
+#pickArea p { font-size:16px }
+.files { flex-wrap:wrap }
+#pickArea b { font:600 13px monospace; color:#e3e4ec; background:#ffffff09; border:1px solid #ffffff1c; border-radius:6px; padding:5px 8px }
 #pickArea small { display:block; line-height:1.55; font-size:13px }
-#pickArea h1 { margin-top:12px }
-#panel { width:min(94vw,560px) }
-.presets { display:grid; grid-template-columns:repeat(3,1fr); gap:7px }
-.presets button { text-align:left; padding:12px }
-.presets small { display:block; font-size:11px; font-weight:450; line-height:1.4; margin-top:4px; color:var(--muted) }
-#hd { grid-column:span 2 }
-#videoPage h2 { font-size:17px; margin-top:24px }
-#videoPage label:has(:disabled) { color:var(--muted) }
-@media(max-width:820px) {
-  .garage { grid-template-columns:1fr; max-width:460px }
-  .art { min-height:178px }
-  .art span { display:none }
-  .photoBar { padding:18px 10px 10px }
+.choose { position:relative; display:flex; align-items:center; justify-content:space-between;
+  font-size:16px; padding:15px 18px; margin:26px 0 14px }
+.choose::after { content:"→"; font-size:22px; line-height:1 }
+.choose input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
+.choose:has(input:disabled) { opacity:.6 }
+#pickArea [role=status]:not(:empty) { overflow-wrap:anywhere; margin-top:10px; color:var(--gold); font-size:14px }
+dialog { color:white; background:var(--surface); border:1px solid #ffffff29; border-radius:16px;
+  padding:0 24px 24px; width:min(94vw,648px); max-height:88dvh; overscroll-behavior:contain;
+  box-shadow:0 18px 60px #0009; scrollbar-color:#484952 transparent }
+dialog::backdrop { background:#05060ad9 }
+dialog.comparing { opacity:0; pointer-events:none }
+dialog.comparing::backdrop { background:transparent }
+#panel > nav { position:sticky; top:0; background:var(--surface); z-index:2; padding:18px 0 14px; border-bottom:1px solid var(--line) }
+#panel nav button { padding:8px 12px; font-size:14px }
+#done { margin-left:auto }
+#panel p { font-size:14px; margin:12px 0 }
+.row,#videoPage label { padding:10px 0; border-bottom:1px solid #ffffff12 }
+.row span { flex:1 }
+.row button { width:25%; padding:7px 2px; overflow-wrap:anywhere }
+#slots small { display:block; font-size:12px }
+#slots .row:has(button:not(:disabled) + button:not(:disabled)) span { color:var(--gold) }
+#keyPage nav { margin-top:14px }
+#videoPage label { display:flex; align-items:center; gap:12px; cursor:pointer }
+#videoPage input { width:18px; height:18px; flex:none; margin:0; accent-color:var(--gold) }
+#videoPage select { margin-left:auto; min-width:0 }
+#videoPage input[type=range] { flex:1; width:80px }
+#videoPage output { font:600 13px monospace; width:4ch }
+#videoPage label:has(:disabled) { color:#91929a }
+#videoPage.legacy .v2:not(#sourceInfo) { display:none }
+h3 { margin:25px 0 6px; color:var(--gold) }
+.monitor { justify-content:space-between; padding:14px; background:#111217; border-radius:9px; font-size:13px }
+#videoNote { font-weight:650; color:var(--gold) }
+#sourceInfo { color:var(--muted); font-variant-numeric:tabular-nums }
+#compare { flex:none }
+#cost:not(:empty)::after { content:". " }
+.presets { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; margin:16px 0 12px }
+.presets button { text-align:left; padding:12px 10px }
+.presets small { display:block; font-size:12px; font-weight:450; margin-top:4px; color:var(--muted) }
+#meter,#quick { position:absolute; top:12px; z-index:1; background:#101116e8;
+  border:1px solid #ffffff30; padding:6px 10px }
+#meter { right:12px; max-width:calc(100% - 24px); font:600 12px/1.65 monospace; white-space:pre-line;
+  text-align:right; color:var(--gold); font-variant-numeric:tabular-nums }
+#quick { left:12px; display:none }
+main:fullscreen #quick { display:block }
+@media(max-width:1030px) {
+  header svg { display:none }
+  header { padding:12px 16px }
   #strip img { width:30px; height:28px }
   .photoBar button,.import { font-size:11px; padding:7px }
-  .presets button { padding:8px; font-size:12px }
+}
+@media(max-width:860px) {
+  header { justify-content:center; padding:10px; gap:8px }
+  header nav { margin-left:0 }
+  nav { gap:5px; justify-content:center }
+  button,#panel nav button { padding:8px; font-size:12px }
+  .garage { grid-template-columns:1fr; max-width:460px }
+  .art { min-height:clamp(168px,51vw,238px) }
+  .poster { object-position:center 69% }
+  .art span,.art b { display:none }
+  .photoBar { padding:18px 10px 10px }
+  #launch { padding:14px }
+  #pickArea { padding:24px }
+  #meter { font-size:11px }
+}
+@media(max-width:580px) {
+  #panel { padding:0 12px 16px }
+  #panel > nav { padding-top:12px }
+  #panel nav button,header button { padding:7px 6px }
+  .presets { grid-template-columns:repeat(2,1fr) }
+  .presets button { padding:8px; font-size:13px }
+  .monitor { flex-wrap:wrap }
+  .files { gap:4px }
+  #pickArea b { font-size:12px; padding:4px }
+}
+@media(max-height:520px) {
+  .art { display:none }
+  .garage { display:block; max-width:500px }
+  #pickArea { padding:16px }
+  #launch { padding:10px }
+  h1 { margin:6px 0; font-size:26px }
+  .choose { margin:12px 0; padding:10px }
 }
 </style>
 </head>
 <body>
-<header><strong>Ridge Racer <em>Type 4</em></strong>
-<nav><button id="capture" hidden title="Save a race frame as launcher artwork">Capture</button><button id="states" title="F2">Save states</button><button id="controls">Controls</button><button id="graphics">Graphics</button><button id="full" title="F11">Fullscreen</button></nav></header>
+<header><strong>Ridge Racer <em>Type 4</em></strong><span class="version">WEB 2.0</span>
+<nav><button id="capture" hidden title="Save a race frame as launcher artwork"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>Capture</button><button id="states" title="F2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6"/></svg>Save states</button><button id="controls"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3z M7 9h.1M12 9h.1M17 9h.1M7 12h.1M12 12h.1M17 12h.1M9 15h6"/></svg>Controls</button><button id="graphics"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2 M14 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"/></svg>Graphics</button><button id="full" title="F11"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5"/></svg>Fullscreen</button></nav></header>
 <main id="stage"><canvas id="canvas" tabindex="0" width="640" height="480"></canvas>
+<div id="raster" aria-hidden="true" hidden></div>
+<div id="preview" role="status" hidden></div>
 <div id="launch">
   <div class="garage">
     <div class="art">
-      <svg viewBox="0 0 440 440" preserveAspectRatio="xMidYMid slice">
-        <defs>
-          <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#ffdf51"/><stop offset="1" stop-color="#ff752f"/></linearGradient>
-          <pattern id="stripes" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="skewX(-32)"><rect width="5" height="16" fill="#fff" opacity=".21"/></pattern>
-        </defs>
-        <path fill="url(#sky)" d="M0 0h440v440H0z"/>
-        <circle cx="330" cy="156" r="88" fill="#fff3a9"/>
-        <path fill="url(#stripes)" d="M250 0h190v190H130z"/>
-        <path fill="#d68136" d="M0 209l84-49 38 18 54-33 41 24 44-13 83 52 96-58v180H0z"/>
-        <path fill="#3c3540" d="M0 227l59-29 28 8 37-21 65 17 56-22 63 26 74-25 58 14v245H0z"/>
-        <path fill="#19191e" d="M0 248l440-24v216H0z"/>
-        <path d="M440 426C64 310 12 300 235 252S338 211 226 212" fill="none" stroke="#ffcb38" stroke-width="48"/>
-        <path d="M500 433C95 310 28 298 245 251S344 210 212 212" fill="none" stroke="#19191e" stroke-width="40"/>
-        <path d="M491 424C116 310 38 299 250 252S355 209 233 212" fill="none" stroke="#fff0cb" stroke-width="4" stroke-dasharray="34 14"/>
-        <path d="M0 291l112-19L0 310zm440-23l-166-4 166 21z" fill="#f35836"/>
-      </svg>
+      <img class="poster" src="sunset.webp" alt="White touring car on a coastal road at sunset">
       <img id="cover" hidden alt="Your selected gameplay screenshot">
       <div class="photoBar">
-        <label class="import">+ Screenshot<input id="importPhoto" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <label class="import">＋ Add photo<input id="importPhoto" type="file" accept="image/png,image/jpeg,image/webp"></label>
         <button id="clearPhotos" hidden>Clear photos</button><div id="strip"></div>
       </div>
-      <b aria-hidden="true">R4</b><span>RIDGE RACER &nbsp; / &nbsp; TYPE 4</span>
+      <b aria-hidden="true">R4</b><span>RIDGE RACER / TYPE 4</span>
     </div>
     <div id="pickArea" role="region" aria-label="Disc selection"><div class="eyebrow">Preparing runtime</div><h1>Starting up…</h1><p id="boot" role="status">Loading the browser build.</p></div>
   </div>
@@ -187,31 +189,46 @@ main:fullscreen #quick { display:block }
 <p>F2 opens this menu during play. Loading replaces current progress. Browser saves belong to this site and device.</p>
 </section>
 <section id="videoPage" hidden>
-<div class="presets" aria-label="Graphics presets">
+<div class="presets" role="group" aria-label="Graphics presets">
 <button id="performance">Performance<small>1× · Smooth</small></button>
 <button id="classic">Pixel sharp<small>1× · Nearest</small></button>
 <button id="crisp">Crisp<small>1× · Retina fit</small></button>
-<button id="hd">HD Balanced<small>2× · No texture filtering</small></button>
+<button id="hd">Balanced<small>2× · Retina fit</small></button>
 <button id="quality">High detail<small>2× · Bilinear</small></button>
+<button id="ultra" class="v2">Ultra<small>3× · Retina fit</small></button>
+<button id="cinema" class="v2">Cinema<small>3× · Bilinear</small></button>
+<button id="maximum" class="v2">Maximum<small>4× · Retina fit</small></button>
 </div>
-<label>Internal resolution<select id="scale">
-<option value="1">1× · Native</option><option value="2">2× · Higher detail</option>
+<div class="monitor">
+<div><div id="videoNote" role="status"></div>
+<div class="v2" id="sourceInfo">Start a race to compare 3D detail.</div></div>
+<button class="v2" id="compare" disabled>Compare 1×</button>
+</div>
+<h3>3D resolution</h3>
+<label>Internal scale<select id="scale">
+<option value="1">1× · Native</option><option value="2">2× · Balanced</option>
+<option value="3">3× · Ultra</option><option value="4">4× · Maximum</option>
 </select></label>
-<p>Try Crisp first. Both 2× modes draw four times as many pixels in 3D scenes. Movies keep their original detail.</p>
-<p id="videoNote" role="status"></p>
-<label><input id="linear" type="checkbox" checked> Smooth scaling to fit the screen</label>
-<label><input id="edge" type="checkbox"> Smooth only the final display scale</label>
+<p><b id="cost" class="v2"></b> Try Balanced for sharper cars and track edges. Movies and original textures keep their source detail.</p>
 <label><input id="textures" type="checkbox"> Bilinear texture filtering</label>
-<label><input id="allFrames" type="checkbox"> Present every frame · target 59.94 Hz</label>
-<label><input id="blend" type="checkbox"> Blend repeated frames for smoother motion</label>
-<p>Filters apply during play. Presenting every frame disables adaptive skipping. Blending can leave trails and needs spare processing time.</p>
-<h2>Display &amp; audio</h2>
-<label>Brightness<input id="brightness" type="range" min="75" max="125" step="5" value="100"><output id="light">100%</output></label>
+<h3>Screen scaling</h3>
+<label><input id="linear" type="checkbox" checked> Smooth pixels in the renderer</label>
+<label><input id="edge" type="checkbox"> Retina fit · smooth only the final resize</label>
+<p>Turn both off for hard pixel edges. Retina fit keeps the first scaling step sharp.</p>
+<h3>Picture</h3>
 <label>Color<select id="color"><option value="standard">Original</option><option value="vivid">Vivid</option><option value="soft">Soft</option></select></label>
+<label>Brightness<input id="brightness" type="range" min="75" max="125" step="5" value="100"><output id="light">100%</output></label>
+<label class="v2">Contrast<input id="contrast" type="range" min="75" max="130" step="5" value="100"><output>100%</output></label>
+<label class="v2">Saturation<input id="saturation" type="range" min="0" max="150" step="5" value="100"><output>100%</output></label>
+<label class="v2"><input id="scanlines" type="checkbox"> CRT scanlines</label>
+<h3>Motion &amp; audio</h3>
+<label><input id="allFrames" type="checkbox"> Present every frame · target 59.94 Hz</label>
+<label><input id="blend" type="checkbox"> Blend repeated frames</label>
+<p>Leave both off to allow adaptive skipping and avoid motion trails.</p>
 <label><input type="checkbox" id="showMeter" checked> Show FPS and speed</label>
 <label><input type="checkbox" id="adaptiveAudio"> Slow audio when the queue runs low</label>
-<p>This can reduce gaps at low game speeds. Pitch drops until the queue recovers.</p>
-<button id="restoreVideo">Reset all settings on this page</button>
+<p>Reduces gaps during slowdowns. Pitch drops until the queue recovers.</p>
+<button id="restoreVideo">Reset graphics and audio</button>
 </section>
 <section id="keyPage">
 <p id="notice" role="status">Choose a key, then press its replacement. Esc cancels.</p>
@@ -305,6 +322,15 @@ var Module = {
                  '\nInterpreted ' + Math.round(interpreted) + ' insns/frame';
       if (idle >= 0) details += '\nIdle skip ' + Math.round(idle) + ' cycles/frame';
     }
+    const source = Module['sourceSize'];
+    if (source && source[0]) {
+      const [w, h, factor, movie] = source;
+      const info = (movie ? 'Movie · native' : 'Frame · ' + factor + '×') +
+        ' · ' + w + '×' + h + ' → canvas ' + canvas.width + '×' + canvas.height;
+      details += '\n' + info;
+      const output = document.getElementById('sourceInfo');
+      if (output.textContent !== info) output.textContent = info;
+    }
     const visible = document.getElementById('showMeter').checked;
     if (meter.hidden === visible) meter.hidden = !visible;
     if (visible) updateMeter();
@@ -321,8 +347,8 @@ var Module = {
     if (width === lastWidth && height === lastHeight) return;
     lastWidth = width;
     lastHeight = height;
-    canvas.style.setProperty('--w', width + 'px');
-    canvas.style.setProperty('--h', height + 'px');
+    stage.style.setProperty('--w', width + 'px');
+    stage.style.setProperty('--h', height + 'px');
   }
   new ResizeObserver(fit).observe(stage);
   window.addEventListener('resize', fit);
@@ -337,23 +363,35 @@ if (!document.querySelector('#runtime script')) {
   // Restrict the standalone launcher's resource requests to local blobs.
   const policy = document.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
-  policy.content = "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; connect-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; base-uri 'none'; form-action 'none'";
+  policy.content = "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; connect-src blob:; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; base-uri 'none'; form-action 'none'";
   document.head.append(policy);
   const area = document.getElementById('pickArea');
   const buttons = document.querySelectorAll('header button');
   const required = ['index.js', 'index.wasm', 'index.data'];
   buttons.forEach(button => button.disabled = true);
   area.innerHTML = `
-    <div class="eyebrow">Local player · 1 of 2</div>
+    <div class="eyebrow">Local player &nbsp; 01 / 02</div>
     <h1>Open your build</h1>
-    <p>Select <b>index.js</b>, <b>index.wasm</b> and <b>index.data</b> together from the same Web 1.0 build.</p>
+    <p>Select these three files together from the same build. You’ll choose your disc next.</p>
+    <div class="files"><b>index.js</b><b>index.wasm</b><b>index.data</b></div>
     <label class="choose">Choose build files<input type="file" multiple></label>
-    <small>Only open a build you trust. It runs code in this tab. You’ll choose the disc next.</small>
+    <small>Only open builds you trust. Code runs in this tab and your files stay on this device.</small>
     <div role="status"></div>`;
   const input = area.querySelector('input');
   const status = area.querySelector('[role=status]');
-  input.onchange = async () => {
-    const files = Array.from(input.files);
+  const garage = area.closest('.garage');
+  garage.ondragover = event => {
+    event.preventDefault();
+    if (!input.disabled) garage.classList.add('drag');
+  };
+  garage.ondragleave = () => garage.classList.remove('drag');
+  garage.ondrop = event => {
+    event.preventDefault();
+    garage.classList.remove('drag');
+    if (!input.disabled) openBuild(Array.from(event.dataTransfer.files));
+  };
+  input.onchange = () => openBuild(Array.from(input.files));
+  async function openBuild(files) {
     input.value = '';
     if (!files.length) return;
     const byName = new Map(files.map(f => [f.name, f]));
@@ -499,48 +537,50 @@ if (!document.querySelector('#runtime script')) {
   syncCapture();
   paint();
 
-  // Use the v1 controls so the presets also work with prebuilt index.js.
-  const presets = {crisp: '1', hd: '2'};
-  for (const [id, scale] of Object.entries(presets)) {
-    get(id).onclick = () => {
-      get('scale').value = scale;
-      for (const name of ['linear', 'textures', 'allFrames', 'blend']) get(name).checked = false;
-      get('scale').dispatchEvent(new Event('change'));
-      get('edge').checked = true;
-      updateEdge();
-    };
-  }
-  function updateEdge() {
-    const active = get('edge').checked && !get('linear').checked;
-    Module.canvas.classList.toggle('edge', active);
-    get('edge').disabled = get('linear').checked;
+  function supportLegacyBuild() {
+    if (Module['liveVideo'] || Module.videoFlags === undefined) return;
+    get('videoPage').classList.add('legacy');
+    for (const opt of get('scale').options) opt.disabled = Number(opt.value) > 2;
+    get('sourceInfo').textContent = 'Older build · reload after changing resolution. Web 2.0 enables live scaling.';
+    // Use the v1 controls so the presets also work with prebuilt index.js.
+    const presets = {crisp: '1', hd: '2'};
     for (const [id, scale] of Object.entries(presets)) {
-      get(id).setAttribute('aria-pressed', active && get('scale').value === scale && Module.videoFlags === 0);
+      get(id).onclick = () => {
+        get('scale').value = scale;
+        for (const name of ['linear', 'textures', 'allFrames', 'blend']) get(name).checked = false;
+        get('scale').dispatchEvent(new Event('change'));
+        get('edge').checked = true;
+        updateEdge();
+      };
     }
-    get('classic').setAttribute('aria-pressed', !active && get('scale').value === '1' && Module.videoFlags === 0);
-    try { localStorage.setItem('r4.edge', active ? '1' : '0'); } catch {}
-  }
-  function restoreEdge() {
-    try { get('edge').checked = localStorage.getItem('r4.edge') === '1'; } catch {}
-    updateEdge();
-  }
-  get('videoPage').addEventListener('change', event => {
-    if (event.target === get('linear')) get('edge').checked = false;
-    updateEdge();
-  });
-  get('videoPage').addEventListener('click', event => {
-    if (event.target.closest('#performance,#quality,#classic,#restoreVideo')) {
-      get('edge').checked = false;
+    function updateEdge() {
+      const active = get('edge').checked && !get('linear').checked;
+      Module.canvas.classList.toggle('edge', active);
+      get('edge').disabled = get('linear').checked;
+      for (const [id, scale] of Object.entries(presets)) {
+        get(id).setAttribute('aria-pressed', active && get('scale').value === scale && Module.videoFlags === 0);
+      }
+      get('classic').setAttribute('aria-pressed', !active && get('scale').value === '1' && Module.videoFlags === 0);
+      try { localStorage.setItem('r4.edge', active ? '1' : '0'); } catch {}
+    }
+    function restoreEdge() {
+      try { get('edge').checked = localStorage.getItem('r4.edge') === '1'; } catch {}
       updateEdge();
     }
-  });
-  if (Module.videoFlags !== undefined) restoreEdge();
-  else {
-    document.addEventListener('r4-ready', restoreEdge, {once:true});
-    window.addEventListener('load', () => {
-      if (Module.videoFlags !== undefined) restoreEdge();
-    }, {once:true});
+    get('videoPage').addEventListener('change', event => {
+      if (event.target === get('linear')) get('edge').checked = false;
+      updateEdge();
+    });
+    get('videoPage').addEventListener('click', event => {
+      if (event.target.closest('#performance,#quality,#classic,#restoreVideo')) {
+        get('edge').checked = false;
+        updateEdge();
+      }
+    });
+    restoreEdge();
   }
+  document.addEventListener('r4-ready', supportLegacyBuild, {once:true});
+  window.addEventListener('load', supportLegacyBuild, {once:true});
 })();
 </script>
 </body>
