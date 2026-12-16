@@ -20,12 +20,13 @@ typedef struct {
     int active;
 } Result;
 
-static void run(Result *r, unsigned flags, int optimized) {
+static void run(Result *r, unsigned flags, unsigned steps, int optimized) {
     memset(r, 0, sizeof *r);
     CPUState *cpu = &r->cpu;
     cpu->ld_which_t = (flags & 1) ? 32 : 8;
     cpu->ld_absorb = 5;
     cpu->read_absorb_which = 4;
+    memset(cpu->read_absorb, 1, sizeof cpu->read_absorb);
     cpu->read_absorb[0] = 3;
     cpu->read_absorb[4] = flags & 2;
     g_psx_cyc_bb_defer = !!(flags & 4);
@@ -42,7 +43,8 @@ static void run(Result *r, unsigned flags, int optimized) {
     const uint32_t pcs[] = {0x80010004u, 0x80010008u, 0x80010000u,
                             0x80011000u, 0x80010000u, 0xbfc10000u};
     const uint32_t masks[] = {0u, 1u, 0x10u, 0x300u, 0x80000001u, 0xffffffffu};
-    for (unsigned i = 0; i < sizeof pcs / sizeof *pcs; ++i) {
+    assert(steps <= sizeof pcs / sizeof *pcs);
+    for (unsigned i = 0; i < steps; ++i) {
         if (optimized) {
             web_cyc_step(cpu, masks[i]);
             web_icache_fetch(cpu, pcs[i]);
@@ -64,9 +66,12 @@ static void run(Result *r, unsigned flags, int optimized) {
 int main(void) {
     for (unsigned flags = 0; flags < 3 * 256; ++flags) {
         Result expected, actual;
-        run(&expected, flags, 0);
-        run(&actual, flags, 1);
-        assert(memcmp(&expected, &actual, sizeof actual) == 0);
+        // Compare every prefix so a later miss cannot mask a wrong hit.
+        for (unsigned steps = 1; steps <= 6; ++steps) {
+            run(&expected, flags, steps, 0);
+            run(&actual, flags, steps, 1);
+            assert(memcmp(&expected, &actual, sizeof actual) == 0);
+        }
     }
     puts("CPU timing and instruction cache matched in 768 cases.");
 }

@@ -6,7 +6,7 @@
  * Specialize just the one-cycle charge, keeping the dependency and load
  * interlocks in upstream order. Keep one copy per shard instead of expanding
  * the full timing machinery (including Asyncify) at every instruction. */
-static __attribute__((noinline)) void web_cyc_step(CPUState *cpu, uint32_t mask) {
+static __attribute__((noinline)) void web_cyc_base(CPUState *cpu) {
     uint8_t *credit = &cpu->read_absorb[cpu->read_absorb_which];
     if (*credit) {
         --*credit;
@@ -16,6 +16,12 @@ static __attribute__((noinline)) void web_cyc_step(CPUState *cpu, uint32_t mask)
     } else {
         psx_cyc_charge(1u);
     }
+}
+
+/* The emitter supplies a literal mask per instruction. Let Clang fold the
+ * dependency walk to fixed offsets without duplicating the charge logic. */
+static inline __attribute__((always_inline)) void web_cyc_step(CPUState *cpu, uint32_t mask) {
+    web_cyc_base(cpu);
     psx_cyc_deps(cpu, mask);
     psx_cyc_lds(cpu);
 }
