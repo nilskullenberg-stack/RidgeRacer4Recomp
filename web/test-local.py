@@ -48,6 +48,7 @@ with sync_playwright() as pw:
     page.click('#graphics')
     assert page.evaluate('Module.videoScale()') == 1
     assert page.evaluate('Module.videoFlags') == 1
+    page.click('#advancedVideo > summary')
     page.click('#crisp')
     assert page.evaluate('Module.videoFlags === 0 && Module.canvas.classList.contains("edge")')
     page.click('#hd')

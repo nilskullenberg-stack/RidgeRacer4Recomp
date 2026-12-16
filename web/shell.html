@@ -110,6 +110,16 @@ h3 { margin:25px 0 6px; color:var(--gold) }
 .presets { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; margin:16px 0 12px }
 .presets button { text-align:left; padding:12px 10px }
 .presets small { display:block; font-size:12px; font-weight:450; margin-top:4px; color:var(--muted) }
+#standardPresets:has(.hdPreset:not([hidden])) { grid-template-columns:repeat(3,1fr) }
+#standardPresets button { padding:16px 12px; font-size:15px }
+.presets button[aria-pressed=true] { box-shadow:inset 0 -3px var(--gold) }
+#presetStatus { float:right; color:var(--gold); font-size:14px; font-weight:650 }
+#advancedVideo { border-top:1px solid var(--line); margin-top:16px }
+#advancedVideo > summary { cursor:pointer; list-style:none; font-weight:650; padding:16px 2px 2px }
+#advancedVideo > summary::-webkit-details-marker { display:none }
+#advancedVideo > summary::after { content:"+"; float:right; color:var(--gold); font-size:20px; line-height:1 }
+#advancedVideo[open] > summary::after { content:"−" }
+#advancedVideo[open] > summary { color:var(--gold) }
 #meter,#quick { position:absolute; top:12px; z-index:1; background:#101116e8;
   border:1px solid #ffffff30; padding:6px 10px }
 #meter { right:12px; max-width:calc(100% - 24px); font:600 12px/1.65 monospace; white-space:pre-line;
@@ -140,7 +150,7 @@ main:fullscreen #quick { display:block }
   #panel { padding:0 12px 16px }
   #panel > nav { padding-top:12px }
   #panel nav button,header button { padding:7px 6px }
-  .presets { grid-template-columns:repeat(2,1fr) }
+  .presets, #standardPresets:has(.hdPreset:not([hidden])) { grid-template-columns:repeat(2,1fr) }
   .presets button { padding:8px; font-size:13px }
   .monitor { flex-wrap:wrap }
   .files { gap:4px }
@@ -189,20 +199,28 @@ main:fullscreen #quick { display:block }
 <p>F2 opens this menu during play. Loading replaces current progress. Browser saves belong to this site and device.</p>
 </section>
 <section id="videoPage" hidden>
-<div class="presets" role="group" aria-label="Graphics presets">
+<span id="presetStatus"></span><strong>Presets</strong>
+<div id="standardPresets" class="presets" role="group" aria-label="Graphics presets">
 <button id="performance">Performance<small>1× · Smooth</small></button>
-<button id="classic">Pixel sharp<small>1× · Nearest</small></button>
-<button id="crisp">Crisp<small>1× · Retina fit</small></button>
 <button id="hd">Balanced<small>2× · Retina fit</small></button>
-<button id="quality">High detail<small>2× · Bilinear</small></button>
-<button id="ultra" class="v2">Ultra<small>3× · Retina fit</small></button>
-<button id="cinema" class="v2">Cinema<small>3× · Bilinear</small></button>
-<button id="maximum" class="v2">Maximum<small>4× · Retina fit</small></button>
+<button id="ultra" data-scale="3" class="v2">Ultra<small>3× · Retina fit</small></button>
+<button id="maximum" data-scale="4" class="v2">Maximum<small>4× · Retina fit</small></button>
+<button id="ultraHD" class="hdPreset" data-base="ultra" data-lod="2" hidden>Ultra HD<small>3× · Extended LOD</small></button>
+<button id="maximumHD" class="hdPreset" data-base="maximum" data-lod="3" hidden>Maximum HD<small>4× · Full texture LOD</small></button>
 </div>
 <div class="monitor">
 <div><div id="videoNote" role="status"></div>
 <div class="v2" id="sourceInfo">Start a race to compare 3D detail.</div></div>
 <button class="v2" id="compare" disabled>Compare 1×</button>
+</div>
+<details id="advancedVideo">
+<summary>Advanced</summary>
+<h3>More presets</h3>
+<div class="presets" role="group" aria-label="More graphics presets">
+<button id="classic">Pixel sharp<small>1× · Nearest</small></button>
+<button id="crisp">Crisp<small>1× · Retina fit</small></button>
+<button id="quality">High detail<small>2× · Bilinear</small></button>
+<button id="cinema" class="v2">Cinema<small>3× · Bilinear</small></button>
 </div>
 <h3>3D resolution</h3>
 <label>Internal scale<select id="scale">
@@ -229,6 +247,7 @@ main:fullscreen #quick { display:block }
 <label><input type="checkbox" id="adaptiveAudio"> Slow audio when the queue runs low</label>
 <p>Reduces gaps during slowdowns. Pitch drops until the queue recovers.</p>
 <button id="restoreVideo">Reset graphics and audio</button>
+</details>
 </section>
 <section id="keyPage">
 <p id="notice" role="status">Choose a key, then press its replacement. Esc cancels.</p>
@@ -537,8 +556,43 @@ if (!document.querySelector('#runtime script')) {
   syncCapture();
   paint();
 
+  // The standalone launcher can load older builds. Only offer HD presets
+  // when the loaded runtime provides the texture LOD control.
+  const graphics = get('videoPage');
+  const hdPresets = graphics.querySelectorAll('.hdPreset');
+  function syncPresets() {
+    const lod = get('textureLod')?.value;
+    const active = graphics.querySelector('.presets button[aria-pressed=true]:not(.hdPreset)');
+    let selected = active;
+    if (lod && lod !== '0') {
+      if (active) active.setAttribute('aria-pressed', 'false');
+      selected = Array.from(hdPresets).find(button =>
+        button.dataset.lod === lod && get('scale').value === get(button.dataset.base).dataset.scale &&
+        get('edge').checked && Module.videoFlags === Number(lod) * 64);
+    }
+    for (const button of hdPresets) {
+      button.hidden = !lod;
+      button.setAttribute('aria-pressed', button === selected);
+    }
+    get('presetStatus').textContent = selected ? selected.firstChild.textContent : 'Custom';
+  }
+  graphics.addEventListener('click', event => {
+    const button = event.target.closest('.presets button');
+    const lod = get('textureLod');
+    if (!button || !lod) return;
+    // Set LOD before the existing preset handler saves and applies its values.
+    if (!button.dataset.base) lod.value = '0';
+    else {
+      lod.value = button.dataset.lod;
+      get(button.dataset.base).onclick();
+    }
+  }, true);
+  new MutationObserver(syncPresets).observe(get('videoNote'), {childList:true});
+  get('panel').addEventListener('close', () => { get('advancedVideo').open = false; });
   function supportLegacyBuild() {
-    if (Module['liveVideo'] || Module.videoFlags === undefined) return;
+    if (Module.videoFlags === undefined) return;
+    syncPresets();
+    if (Module['liveVideo']) return;
     get('videoPage').classList.add('legacy');
     for (const opt of get('scale').options) opt.disabled = Number(opt.value) > 2;
     get('sourceInfo').textContent = 'Older build · reload after changing resolution. Web 2.0 enables live scaling.';
