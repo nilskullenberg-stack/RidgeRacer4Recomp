@@ -35,17 +35,29 @@ def write_test_disc(folder, workload=None):
             0xad49e004,                        # overwrite sub + 4 with addiu v0,v0,2
             jal, 0x24420001,                   # v0 = 2 + 1 + 2
             0x24090005, 0x1449ffff, 0,         # spin if v0 != 5
+            # Check word access with a negative offset and a load into
+            # the address register. A mismatched value traps before display.
+            0x3c0a8010, 0xad49fffc, 0x8d4afffc, 0, 0x1549ffff, 0,
+            # Both branches must sample v0 before the delay slot changes it.
+            # The next branch also verifies the previous slot did execute.
+            0x10490003, 0x24420001, 0x1000ffff, 0,
+            0x14490003, 0x2442ffff, 0x1000ffff, 0,
+            0x1449ffff, 0,
         ])
     code.append(0x3c081f80)  # t0 = 0x1f800000 for the GP0 and GP1 registers
 
     def gpu(value, reg=0x1814):
         code.extend([0x3c090000 | (value >> 16), 0x35290000 | (value & 65535), 0xad090000 | reg])
 
-    for value in (0, 0x08000001, 0x05000000, 0x06c60260, 0x07042018, 0x03000000):
+    # In 24-bit movie mode the 320-pixel scanout occupies 480 VRAM words.
+    # Fill with 0x7fff words. Each RGB channel then reads either 127 or 255.
+    movie = workload == 'movie'
+    for value in (0, 0x08000011 if movie else 0x08000001, 0x05000000, 0x06c60260, 0x07042018, 0x03000000):
         gpu(value)
-    for value in (0x0200ff00, 0, 0x00f00140):
+    fill = (0x02ffffff, 0, 0x00f001e0) if movie else (0x0200ff00, 0, 0x00f00140)
+    for value in fill:
         gpu(value, 0x1810)
-    if workload == 'poll':
+    if workload in ('poll', 'movie'):
         # Wait for an IRQ by polling a stable RAM word, with a load delay
         # slot and branch delay slot as in a typical disc streaming loop.
         code.extend([0x3c0a8010, 0xad400000, 0x8d4b0000, 0, 0x1160fffd, 0])
@@ -144,14 +156,21 @@ def check(root, folder, workload=None, scale=1):
             }''', scale)
         picker.set_input_files([folder / 'demo.cue', folder / 'demo.bin'])
         page.wait_for_selector('#launch', state='hidden')
+        if workload == 'movie':
+            # The BIOS also flashes white on boot. Wait for the requested
+            # 24-bit mode before checking pixels or starting the clock.
+            page.wait_for_function('Module.sourceSize?.[3] && Module.sourceSize[0] === 320', polling=250)
         for _ in range(60):
             page.wait_for_timeout(1000)
             png = page.screenshot(timeout=15000)
             r, g, b = Image.open(io.BytesIO(png)).convert('RGB').getpixel((600, 425))
-            if g > 220 and r < 25 and b < 25:
+            if workload == 'movie':
+                if min(r, g, b) >= 120 and max(r, g, b) > 180:
+                    break
+            elif g > 220 and r < 25 and b < 25:
                 break
         else:
-            raise AssertionError('Test program did not fill the screen green')
+            raise AssertionError('Test program did not produce the expected display')
         if workload:
             if workload == 'quads':
                 rect = page.locator('#canvas').bounding_box()
@@ -167,7 +186,7 @@ def check(root, folder, workload=None, scale=1):
                      'work_ms', 'draw_ms', 'wait_ms', 'skipped', 'instructions']
             # Guest instruction counts per NTSC tick on the pinned runtime.
             # Catch skipped execution while allowing partial reporting windows.
-            if workload == 'poll':
+            if workload in ('poll', 'movie'):
                 assert all(row[13] > 0 and row[10] > 0 for row in samples), samples
             else:
                 expected = {'memory': 326804, 'calls': 564480, 'quads': 284970}[workload]
@@ -176,6 +195,9 @@ def check(root, folder, workload=None, scale=1):
                 # Changing registers or writes must prevent skipping work.
                 assert all(row[13] <= 0 for row in samples), samples
             names.extend(['decode_ms', 'scale', 'idle_cycles'])
+            if workload == 'movie':
+                width, height, factor, movie = page.evaluate('Module.sourceSize')
+                assert movie and width == 320 and height > 0 and factor == 1, (width, height, factor, movie)
             surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
             assert surface[0] * 3 == surface[1] * 4 and surface[0] >= 320 * scale, surface
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
@@ -189,7 +211,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['calls', 'memory', 'quads', 'poll'],
+    parser.add_argument('--benchmark', choices=['calls', 'memory', 'quads', 'poll', 'movie'],
                         help='Report six steady-state samples after boot, using the configured entry PC')
     args = parser.parse_args()
     if args.scale != 1 and not args.benchmark:

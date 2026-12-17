@@ -140,14 +140,18 @@ Run each command against both staged directories. Repeat in reverse order
 to check for background load and warm-up effects.
 
 ```sh
+python3 web/test-disc-only.py build/hosted --benchmark movie --scale 2
 python3 web/test-disc-only.py build/hosted --benchmark memory
 python3 web/test-disc-only.py build/hosted --benchmark calls
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
 ```
 
-All three tests boot an original test program at the configured game entry PC.
+These tests boot an original test program at the configured game entry PC.
 They call a subroutine on another page, change its return delay slot in
-RAM, then check the new result before filling the screen green. The memory
+RAM, then verify register values, word loads and branch delay slots before
+drawing. The movie test puts the display in 24-bit mode, checks that scanout
+stays at native resolution and polls a stable RAM word. It measures waiting
+and scanout only. It does not play or decode an actual movie. The memory
 test loops over cached loads, stores and integer operations. The calls test
 stresses jumps, conditional branches and returns. The quads test submits
 textured draw packets between bounded memory loops and checks the result
