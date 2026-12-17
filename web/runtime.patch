@@ -366,12 +366,18 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -11327,4 +11564,7 @@
+@@ -11327,4 +11564,13 @@
                  extern int g_idle_skip_enabled;
                  const char *idle_env = std::getenv("PSX_IDLE_SKIP");
-+                // Opt in per launch. The scheduler still guards event boundaries.
-+                if (EM_ASM_INT({ return new URLSearchParams(location.search).get('idle') === '1'; }))
-+                    idle_env = "1";
++                // Local disc execution spends much of the movie waiting for IRQs.
++                int idle_mode = EM_ASM_INT({
++                    const value = new URLSearchParams(location.search).get('idle');
++                    return value === '0' ? 0 : value === '1' ? 1 : -1;
++                });
++#ifdef R4_DISC_ONLY
++                if (idle_mode < 0) idle_mode = 1;
++#endif
++                if (idle_mode >= 0) idle_env = idle_mode ? "1" : "0";
                  g_idle_skip_enabled = idle_env
                      ? (idle_env[0] == '1' ? 1 : 0)
 @@ -12182,4 +12422,5 @@
@@ -1077,7 +1083,32 @@
 
 --- a/src/dirty_ram_interp.c
 +++ b/src/dirty_ram_interp.c
-@@ -1496,4 +1496,18 @@
+@@ -1380,4 +1380,17 @@
+ static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
+                             uint32_t *next_pc_out);
++
++#if defined(R4_DISC_ONLY) && defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !STARVATION_RING_ENABLED
++#include "interp-alu.h"
++static inline __attribute__((always_inline)) int web_step(
++        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t *next_pc_out) {
++    if (!web_try_alu(cpu, pc, insn))
++        return exec_one_fetched(cpu, pc, insn, next_pc_out);
++    *next_pc_out = pc + 4;
++    return 0;
++}
++#else
++#define web_step exec_one_fetched
++#endif
+ static int exec_one(CPUState *cpu, uint32_t pc, uint32_t *next_pc_out) {
+     return exec_one_fetched(cpu, pc, fetch_word(pc & 0x1FFFFFFFu), next_pc_out);
+@@ -1405,5 +1418,5 @@
+     }
+     uint32_t dummy_next = 0;
+-    (void)exec_one_fetched(cpu, pc, insn, &dummy_next);
++    (void)web_step(cpu, pc, insn, &dummy_next);
+     g_dirty_ram_insns_run++;
+     /* CYCLE MODEL: the delay-slot instruction is a real retired R3000A instruction
+@@ -1496,4 +1509,18 @@
  }
 
 +/* Hot overlay loops repeatedly decode the same register dependencies.
@@ -1096,14 +1127,14 @@
 +
  static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
                                    uint32_t *next_pc_out) {
-@@ -1523,5 +1537,5 @@
+@@ -1523,5 +1550,5 @@
       * old flat per-instruction psx_advance_cycles(psx_instr_base_cycles). */
      if (!(opc >= 0x20u && opc <= 0x26u))
 -        interp_cyc_step(cpu, psx_cyc_dep_res_mask(insn));
 +        interp_cyc_step(cpu, web_dep_mask(pc, insn));
  #endif
 
-@@ -2879,5 +2893,9 @@
+@@ -2879,5 +2906,9 @@
 
      /* Per-PC entry counter (visible via dirty_ram_stats). */
 +#ifdef PSX_NO_DEBUG_TOOLS
@@ -1113,6 +1144,13 @@
 +#endif
      if (pc_entry) pc_entry->hits++;
      {
+@@ -3005,5 +3036,5 @@
+ #endif
+         cosim_exec_one_begin();
+-        int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
++        int transferred = web_step(cpu, pc, insn, &next_pc);
+ #ifndef PSX_NO_DEBUG_TOOLS
+         /* Armed iff the window is NON-EMPTY, same as the callret ring: a `lo`
 --- a/src/mdec.c
 +++ b/src/mdec.c
 @@ -648,5 +648,14 @@
@@ -1356,3 +1394,26 @@
 +#endif
      }
  }
+--- a/src/psx_cycles.c
++++ b/src/psx_cycles.c
+@@ -482,10 +482,7 @@
+         int32_t progress_delta = changed_count == 1
+             ? (int32_t)(cpu->gpr[changed] - s_idle_gpr[changed]) : 0;
+-        /* Besides the original invariant-register loop, accept exactly one
+-         * monotonically decrementing timeout register. Skipped iterations apply
+-         * the same decrements and stop before zero so the real exit branch still
+-         * executes. No stores/MMIO are allowed, so there is no hidden work. */
+-        int progress_reg = changed_count == 0 ? -1
+-                         : (changed_count == 1 && progress_delta == -1 ? changed : -2);
++        // Browser fast-forward requires a fixed point. A changing counter
++        // could be tested against a nonzero bound on the next iteration.
++        int progress_reg = changed_count == 0 ? -1 : -2;
+         uint32_t quantum = (uint32_t)(cyc - s_idle_last_cycle);
+         if (progress_reg != -2 && quantum > 0 && quantum <= IDLE_QUANTUM_MAX) {
+@@ -536,5 +533,5 @@
+     uint32_t dist = devices_cycles_to_next_idle_event();
+     if (dist <= q) return;               /* one real iteration reaches it */
+-    uint32_t k = (dist + q - 1u) / q;    /* first check boundary >= event */
++    uint32_t k = (dist - 1u) / q;  /* execute the event-crossing iteration normally */
+     if (s_idle_progress_reg > 0) {
+         uint32_t value = cpu->gpr[s_idle_progress_reg];
