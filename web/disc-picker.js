@@ -1,5 +1,21 @@
-// Called from EM_ASYNC_JS. Keep the files local and preserve CUE-relative names.
+// The external loader executes before Wasm and the data package finish.
+// Let the user select and validate files immediately, then wait for the
+// runtime's first pickDisc call before allocating any MEMFS storage.
+let startDisc, earlyDisc;
+if (document.currentScript?.src) {
+  const ready = new Promise(resolve => { startDisc = resolve; });
+  earlyDisc = showDiscPicker(false, ready);
+}
+
 function pickDisc(retry) {
+  if (!earlyDisc) return showDiscPicker(retry);
+  const selection = earlyDisc;
+  earlyDisc = null;
+  startDisc();
+  return selection;
+}
+
+function showDiscPicker(retry, ready) {
   return new Promise(resolve => {
     const launch = document.getElementById('launch');
     const area = document.getElementById('pickArea');
@@ -7,11 +23,13 @@ function pickDisc(retry) {
     launch.hidden = false;
     area.className = 'picker';
     area.innerHTML = `
-      <div class="eyebrow">Disc selection</div>
-      <h1>Load your disc</h1>
-      <p>Select the <b>.cue</b> file and all its <b>.bin</b> tracks together, or drop them here.</p>
-      <label class="choose">Choose disc files<input type="file" accept=".bin,.cue" multiple></label>
-      <small>Use your own US disc. Files stay on this device.</small>
+      <p>Select both US disc files or drag them here.</p>
+      <label class="choose">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2.5"/><path d="M5.5 12A6.5 6.5 0 0 1 12 5.5M18.5 12a6.5 6.5 0 0 1-6.5 6.5"/></svg>
+        Choose disc files
+        <input type="file" accept=".bin,.cue" multiple>
+      </label>
+      <small>One <b>.CUE</b> file and all matching <b>.BIN</b> tracks</small>
       <div role="status"></div>`;
     const input = area.querySelector('input');
     const status = area.querySelector('[role=status]');
@@ -20,7 +38,9 @@ function pickDisc(retry) {
       event.preventDefault();
       if (!input.disabled) garage.classList.add('drag');
     };
-    garage.ondragleave = () => garage.classList.remove('drag');
+    garage.ondragleave = event => {
+      if (!garage.contains(event.relatedTarget)) garage.classList.remove('drag');
+    };
     garage.ondrop = event => {
       event.preventDefault();
       garage.classList.remove('drag');
@@ -67,6 +87,10 @@ function pickDisc(retry) {
           const offset = 16 * 2352 + 25;
           if (await track.slice(offset, offset + 5).text() !== 'CD001')
             throw new Error('Cannot read the disc header. Check your US BIN and CUE.');
+        }
+        if (ready) {
+          status.textContent = 'Preparing the player…';
+          await ready;
         }
         FS.mkdirTree('/disc');
         for (const name of FS.readdir('/disc')) {

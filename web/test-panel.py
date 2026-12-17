@@ -75,15 +75,60 @@ def check_picker(page):
     page.reload()
 
 
+def check_launch(page, web, script):
+    # Hold Wasm startup until after a valid selection. The picker must
+    # attach from the external pre-js and never touch the FS before main.
+    origin = "http://boot.test/"
+    html = (web / "shell.html").read_text().replace(
+        "{{{ SCRIPT }}}", '<script src="index.js"></script>')
+    requests = []
+    def serve(route):
+        name = route.request.url.removeprefix(origin)
+        requests.append(name)
+        if not name:
+            route.fulfill(body=html, content_type="text/html")
+        elif name == "index.js":
+            route.fulfill(body=script, content_type="text/javascript")
+        elif name in ("apex.webp", "paddock.webp"):
+            route.fulfill(path=web / name, content_type="image/webp")
+        else:
+            route.abort()
+    page.route(origin + "**", serve)
+    page.goto(origin)
+    assert "apex.webp" in requests and "paddock.webp" not in requests
+    page.click("#changeCover")
+    page.wait_for_function("document.querySelector('.poster').currentSrc.endsWith('paddock.webp')")
+    requests.clear()
+    page.reload()
+    assert "paddock.webp" in requests and "apex.webp" not in requests
+    for w, h in [(320, 568), (390, 844), (768, 1024), (1280, 720), (1512, 982)]:
+        page.set_viewport_size({"width": w, "height": h})
+        assert page.evaluate("launch.scrollWidth <= launch.clientWidth && document.body.scrollWidth <= innerWidth")
+        assert page.locator("#pickArea input").is_visible()
+    page.locator("#pickArea input").set_input_files([
+        {"name": "game.cue", "mimeType": "text/plain", "buffer": b'FILE "game.bin" BINARY'},
+        {"name": "game.bin", "mimeType": "application/octet-stream", "buffer": b'123'},
+    ])
+    page.wait_for_function("document.querySelector('#pickArea [role=status]').textContent.includes('Preparing')")
+    assert page.evaluate("""async () => {
+        window.FS = {mkdirTree() {}, readdir: () => [], writeFile() {}};
+        return await pickDisc(false);
+    }""") == "/disc/game.cue"
+    page.evaluate("void pickDisc(true)")
+    assert "Unable to open" in page.inner_text("#pickArea")
+    page.unroute(origin + "**", serve)
+
+
 def check_panel(page):
     web = Path(__file__).parent
     script = (web / "disc-picker.js").read_text(encoding="utf-8")
+    check_launch(page, web, script)
     html = (web / "shell.html").read_text(encoding="utf-8")
     html = html.replace("{{{ SCRIPT }}}", f"<script>{script}</script>")
     page.route("http://localhost/**", lambda route: route.fulfill(
         body=html, content_type="text/html"))
-    page.route("http://localhost/sunset.webp", lambda route: route.fulfill(
-        path=web / "sunset.webp", content_type="image/webp"))
+    page.route("http://localhost/apex.webp", lambda route: route.fulfill(
+        path=web / "apex.webp", content_type="image/webp"))
     page.goto("http://localhost/")
     check_picker(page)
     page.evaluate("""() => {

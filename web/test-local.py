@@ -28,12 +28,12 @@ with sync_playwright() as pw:
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('https://example.test/', lambda route: route.fulfill(
         content_type='text/html', body=(WEB / 'shell.html').read_text()))
-    page.route('https://example.test/sunset.webp', lambda route: route.fulfill(
-        path=WEB / 'sunset.webp', content_type='image/webp'))
+    page.route('https://example.test/apex.webp', lambda route: route.fulfill(
+        path=WEB / 'apex.webp', content_type='image/webp'))
     page.goto('https://example.test/')
     assert page.evaluate("document.querySelector('.poster').naturalWidth > 0")
     page.on('request', lambda request: errors.append(request.url)
-            if request.url.startswith(('http:', 'https:')) and request.url not in ('https://example.test/', 'https://example.test/sunset.webp') else None)
+            if request.url.startswith(('http:', 'https:')) and request.url not in ('https://example.test/', 'https://example.test/apex.webp') else None)
     page.context.set_offline(True)
 
     picker = page.locator('#pickArea input')
@@ -44,7 +44,7 @@ with sync_playwright() as pw:
     picker.set_input_files([data, script, file('index.wasm', b'invalid')])
     page.get_by_text('Cannot read', exact=False).wait_for(timeout=3000)
     picker.set_input_files([data, script, file('index.wasm', b'\x00asm\x01\0\0\0')])
-    page.get_by_text('Load your disc', exact=True).wait_for(timeout=5000)
+    page.locator('#pickArea.picker input').wait_for(timeout=5000)
     page.click('#graphics')
     assert page.evaluate('Module.videoScale()') == 1
     assert page.evaluate('Module.videoFlags') == 1

@@ -48,30 +48,26 @@ for path in notices:
 out.mkdir(exist_ok=True, parents=True)
 if any(out.iterdir()):
     raise SystemExit('Use an empty staging directory.')
-for name in ('index.js', 'index.wasm', 'index.data', 'sunset.webp'):
+for name in ('index.js', 'index.wasm', 'index.data', 'apex.webp', 'paddock.webp'):
     shutil.copyfile(build / name, out / name)
 (out / 'licenses.txt').write_text(text)
 shell = (root / 'web/shell.html').read_text()
-(out / 'personal.html').write_text(shell.replace('{{{ SCRIPT }}}', ''))
+
+
+def add_links(page, href, label):
+    marker = '<!-- player-links -->'
+    if page.count(marker) != 1:
+        raise SystemExit('Unexpected shell markup.')
+    return page.replace(marker, f'''<div class="discLinks">
+        <a href="{href}">{label}</a>
+        <a href="licenses.txt" target="_blank" rel="noopener">Licenses</a>
+      </div>''')
+
+
+personal = add_links(shell.replace('{{{ SCRIPT }}}', ''), 'index.html', 'Use the disc player')
+(out / 'personal.html').write_text(personal)
 html = (build / 'index.html').read_text()
 if 'src="index.js"' not in html:
     raise SystemExit('Missing Emscripten script.')
-html = html.replace('Loading the browser build.', 'Loading the player…')
 html = html.replace('src="index.js"', 'src="index.js" onerror="Module.onAbort()"')
-html = html.replace('</style>', '''
-.discLinks { display:flex; gap:18px; flex-wrap:wrap; margin-top:18px; font-size:13px }
-.discLinks a { color:var(--muted); text-underline-offset:3px }
-.discLinks a:hover { color:var(--gold) }
-</style>''')
-html = html.replace('<div id="pickArea"', '<div style="align-self:center;min-width:0"><div id="pickArea"')
-html = html.replace('</p></div>\n  </div>\n</div>\n<div id="photoStatus"', '''</p></div>
-    <div class="discLinks" style="padding:0 10% 24px">
-      <a href="personal.html">Use a personal build</a>
-      <a href="licenses.txt" target="_blank" rel="noopener">Licenses</a>
-    </div></div>
-  </div>
-</div>
-<div id="photoStatus"''')
-if 'href="personal.html"' not in html:
-    raise SystemExit('Unexpected shell markup.')
-(out / 'index.html').write_text(html)
+(out / 'index.html').write_text(add_links(html, 'personal.html', 'Use a personal build'))

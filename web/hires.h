@@ -75,17 +75,32 @@ static void web_scaled_sprite(const RTarget *t, int x, int y, int w, int h,
                               uint16_t cx, uint16_t cy, uint16_t page) {
     const int left = max_i(x, t->cx1), right = min_i(x+w, t->cx2+1);
     const int top = max_i(y, t->cy1), bottom = min_i(y+h, t->cy2+1);
-    for (int py = top; py < bottom;) {
-        int ty;
-        int rows = min_i(bottom-py, web_texel_run(py-y, h, dv, &ty));
-        for (int px = left; px < right;) {
+    if (left >= right || top >= bottom) return;
+    // The clipped U runs repeat for every row. Compute the divisions once
+    // per sprite, in bounded batches even for UV spans larger than a page.
+    // Only mirror writes may be reordered, as the texture lives in VRAM.
+    struct { int u, width; } runs[256];
+    for (int px = left; px < right;) {
+        const int start = px;
+        int count = 0;
+        while (px < right && count < 256) {
             int tx;
             int cols = min_i(right-px, web_texel_run(px-x, w, du, &tx));
-            uint16_t p = texel_fetch((u+tx)&255, (v+ty)&255, page, cx, cy);
-            web_sprite_block(t->buf + py*t->w + px, t->w, cols, rows, p);
+            runs[count].u = (u+tx)&255;
+            runs[count++].width = cols;
             px += cols;
         }
-        py += rows;
+        for (int py = top; py < bottom;) {
+            int ty;
+            int rows = min_i(bottom-py, web_texel_run(py-y, h, dv, &ty));
+            uint16_t *dst = t->buf + py*t->w + start;
+            for (int i = 0; i < count; ++i) {
+                uint16_t p = texel_fetch(runs[i].u, (v+ty)&255, page, cx, cy);
+                web_sprite_block(dst, t->w, runs[i].width, rows, p);
+                dst += runs[i].width;
+            }
+            py += rows;
+        }
     }
 }
 
