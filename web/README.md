@@ -7,7 +7,7 @@ Use a fresh checkout so existing generated code and saves stay intact.
 ## MacBooks · no Terminal or installation
 
 [Open the browser launcher](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
-in an up-to-date desktop browser. Wait for **Load your disc**.
+in an up-to-date desktop browser. You can select files while the player loads.
 Click **Choose disc files**, then Command-click your US BIN and CUE in the
 same dialog. Keep the BIN filename exactly as it appears inside the CUE.
 You can also drag both files onto the launcher together.
@@ -101,7 +101,7 @@ the active resolution and the Git revision recorded in Wasm at configuration
 time. Archives without a Git checkout show `local`. If using the standalone
 launcher, replace all three build files together after each rebuild.
 
-When serving the compiled page, keep `index.html`, `sunset.webp`, `index.js`,
+When serving the compiled page, keep `index.html`, `apex.webp`, `paddock.webp`, `index.js`,
 `index.wasm` and `index.data` together. The public launcher supplies its
 own page and cover image.
 The data package contains OpenBIOS and `game.toml`. Retain the OpenBIOS
@@ -377,8 +377,12 @@ build/web/test-scale
 
 ## Race photos and picture quality
 
+**Switch cover** changes between the overhead cars and the paddock portrait.
+The player remembers your choice locally and only fetches the selected art.
+Saved photos take priority over either illustration.
+
 Click **Capture** during play to save a single frame as your next launcher
-cover. You can also use **Add photo** on the launch card to choose a PNG,
+cover. You can also use **Add photo** on the launch screen to choose a PNG,
 JPEG or WebP. The three most recent pictures stay in this browser at up to
 960 pixels on the long edge. Choose a thumbnail to change the cover or
 **Clear photos** to restore the illustration. Capture stops after one frame.

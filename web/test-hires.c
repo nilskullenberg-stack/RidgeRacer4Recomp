@@ -92,6 +92,17 @@ int main(void) {
         fprintf(stderr, "%dx mixed %.3f ms/frame\n", s,
                 1000.0*(clock()-start)/(24*CLOCKS_PER_SEC));
         printf("%dx mixed %08x\n",s,digest(output,320*240*s*s*4));
+        // Exercise large stretched, reversed and clipped HUD/background quads.
+        sw_set_texture_filter(0);
+        sw_set_draw_area(4, 3, 319, 239);
+        for (int i = -8; i < 80; ++i) {
+            if (i == 0) start = clock();
+            sw_draw_textured_rect_scaled(-3,0,326,240,255,0,i&7,232,624,490,8);
+        }
+        fprintf(stderr, "%dx scaled sprite %.3f ms/frame\n", s,
+                1000.0*(clock()-start)/(80*CLOCKS_PER_SEC));
+        printf("%dx sprite %08x\n",s,digest(g_hr,(size_t)g_hr_w*g_hr_h*2));
+        sw_set_draw_area(0, 0, 1023, 511);
     }
     sw_renderer_set_scale(1);
     return 0;

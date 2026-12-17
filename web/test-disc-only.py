@@ -107,7 +107,7 @@ def write_test_disc(folder, workload=None):
 def check(root, folder, workload=None, scale=1):
     requests = []
     origin = 'https://player.test/'
-    assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'sunset.webp'}
+    assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'apex.webp'}
 
     def serve(route):
         request = route.request

@@ -3,82 +3,92 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ridge Racer Type 4 · Web 2.0</title>
+<title>Ridge Racer Type 4 · Web Player</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101115'/%3E%3Cpath d='M4 24L12 8M12 24L20 8M20 24L28 8' stroke='%23ffd143' stroke-width='4'/%3E%3C/svg%3E">
 <style>
-:root { color-scheme:dark; --gold:#ffcf36; --line:#36373e; --muted:#b7b8c2; --surface:#191a20 }
+:root { color-scheme:dark; --gold:#ffbd00; --ink:#101010; --line:#3a3a38; --muted:#bcbcb7; --surface:#191918; --gutter:clamp(20px,4vw,84px) }
 * { box-sizing:border-box }
 body { margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column;
-  background:#101115; color:#fafafa; font:15px/1.5 system-ui,sans-serif }
-header,nav,.row,.monitor,.files { display:flex; align-items:center; gap:8px }
-header { padding:15px 3vw; border-bottom:1px solid #ffffff16; flex-wrap:wrap }
-strong { font:italic 950 18px system-ui; letter-spacing:-.6px; text-transform:uppercase }
-strong::before,.eyebrow::before { content:""; display:inline-block; width:21px; height:.8em; margin-right:10px;
-  background:repeating-linear-gradient(90deg,var(--gold) 0 5px,transparent 5px 8px); transform:skewX(-22deg) }
-.version { color:#b2b3bd; border-left:1px solid var(--line); padding-left:14px;
-  margin-left:6px; font:600 11px monospace; letter-spacing:.1em }
-header nav { margin-left:auto }
-header svg { width:17px; height:17px; margin-right:8px; fill:none; stroke:currentColor;
-  stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; vertical-align:-3px }
-header button:disabled { display:none }
-em,.eyebrow { color:var(--gold) }
-button,select,.choose { font:inherit; font-size:14px; font-weight:650; border:1px solid var(--line);
-  color:white; background:#24252c; border-radius:8px; padding:9px 14px; cursor:pointer }
-button:hover:not(:disabled),select:hover { border-color:#9296a3; background:#30323a }
-button:disabled { opacity:.45; cursor:default }
-:focus-visible,.choose:has(input:focus-visible) { outline:3px solid #fff; outline-offset:3px }
-button[aria-pressed=true],.waiting { color:var(--gold); background:#393124; border-color:#b39030 }
-#full,#done,.choose { background:var(--gold); color:#141416; border-color:transparent }
-#full:hover,#done:hover,.choose:hover { background:#ffe27d }
+  background:var(--ink); color:white; font:15px/1.5 Arial,Helvetica,sans-serif }
+header,nav,.row,.monitor,.files,footer,.brand,.photoBar,.import,.discLinks { display:flex; align-items:center; gap:8px }
+header { padding:13px var(--gutter); background:var(--ink); justify-content:space-between }
+.brand { color:var(--gold); gap:16px }
+.brand svg { width:69px; fill:currentColor }
+.version,.serial,h3 { font:700 12px/1.4 'Courier New',monospace; letter-spacing:1.25px; text-transform:uppercase }
+.version { padding-left:16px; border-left:1px solid #666; color:white }
+header nav { margin-left:auto; gap:clamp(6px,1.5vw,28px) }
 nav { justify-content:flex-end; flex-wrap:wrap }
+nav svg,.choose svg,footer svg { width:18px; height:18px; fill:none; stroke:currentColor;
+  stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; vertical-align:-4px }
+nav svg { margin-right:9px }
+button,select,.choose { font:inherit; font-size:14px; font-weight:700; border:1px solid var(--line);
+  color:white; background:#282827; border-radius:5px; padding:9px 14px; cursor:pointer }
+button:hover:not(:disabled),select:hover { border-color:#96968f; background:#333 }
+button:disabled { opacity:.45; cursor:default }
+:focus-visible,.choose:has(input:focus-visible),.import:focus-within { outline:3px solid white; outline-offset:3px }
+button[aria-pressed=true],.waiting { color:var(--gold); background:#332b14; border-color:var(--gold) }
+header button { background:none; border-color:transparent; padding:9px 7px }
+header button:disabled { display:none }
+header button:hover:not(:disabled) { color:var(--gold); background:none; border-color:transparent }
+#full { border-color:#706f68; border-radius:4px; padding:9px 16px; margin-left:4px }
+#full:hover,#done { background:var(--gold); color:var(--ink); border-color:var(--gold) }
+#done:hover { background:#ffdb70 }
 main { position:relative; flex:1; min-height:0; display:grid; place-items:center; overflow:hidden; background:black }
 canvas,#raster { position:absolute; width:var(--w,100%) !important; height:var(--h,100%) !important; object-fit:contain; outline:none }
 #canvas.edge { image-rendering:auto !important }
 #raster { pointer-events:none; background:repeating-linear-gradient(transparent 0 2px,#0004 2px 3px) }
-#launch { position:absolute; inset:0; overflow:auto; display:flex; padding:28px;
-  background:radial-gradient(ellipse at 32% 43%,#3b2921aa,transparent 59%),
-    repeating-linear-gradient(118deg,#ffffff03 0 1px,transparent 1px 54px),#0d0e12 }
-#launch[hidden] { display:none }
-.garage { display:grid; grid-template-columns:1.07fr 1fr; width:min(100%,1060px); margin:auto;
-  flex:none; overflow:hidden; border-radius:20px; border:1px solid #ffffff24;
-  background:linear-gradient(140deg,#23242a,#15161b); box-shadow:0 28px 85px #0008 }
-.garage.drag { outline:3px dashed var(--gold); outline-offset:5px }
-.art { position:relative; overflow:hidden; min-height:clamp(420px,45vw,548px); background:#ffc446; color:#17181c }
-.poster,#cover { position:absolute; inset:0; width:100%; height:100%; object-fit:cover }
-.art b,.art span { position:absolute; top:6%; left:7%; pointer-events:none }
-.art b { font:italic 1000 clamp(82px,10vw,122px)/.92 system-ui; letter-spacing:-.045em; transform:skewX(-6deg) }
-.art span { top:28%; left:8%; font:800 11px monospace; letter-spacing:1px }
-.art:has(#cover:not([hidden])) :is(b,span) { display:none }
-.photoBar { position:absolute; inset:auto 0 0; padding:32px 6% 5%; display:flex; align-items:center;
-  gap:8px; background:linear-gradient(transparent,#0b0c10ee) }
-.photoBar button,.import { background:#121217e8; border:1px solid #ffffff45; border-radius:7px;
-  padding:9px 11px; color:white; font:600 12px system-ui; cursor:pointer }
+#launch { position:absolute; inset:0; overflow:auto; background:#feb601; color:#080807; color-scheme:light }
+.garage { display:flex; flex-direction:column; min-height:100% }
+.garage.drag { outline:4px dashed black; outline-offset:-10px }
+.hero { flex:1; position:relative; display:flex; align-items:center; overflow:hidden }
+.identity { position:relative; margin:clamp(44px,6vh,95px) 0 clamp(44px,6vh,95px) 8vw; width:min(36vw,560px) }
+.serial { display:flex; align-items:center; gap:12px; margin-bottom:clamp(20px,3vh,40px) }
+.serial b { color:var(--gold); background:var(--ink); padding:3px 8px; letter-spacing:1px }
+.serial::after { content:""; height:2px; background:currentColor; flex:1 }
+.serial::before { content:""; height:12px; width:32px; transform:skewX(-24deg); order:1;
+  background:repeating-linear-gradient(90deg,currentColor 0 8px,transparent 8px 12px) }
+h1 { margin:0 0 clamp(28px,5vh,66px) }
+h1 svg { width:100%; height:auto; fill:currentColor; display:block }
+.art { position:absolute; right:0; top:0; height:100%; width:56%; display:grid; place-items:center }
+.poster { position:absolute; width:100%; height:100%; object-fit:contain; object-position:50% 100%;
+  mask-image:linear-gradient(90deg,transparent,#000 7%,#000 96%,transparent) }
+#cover { position:absolute; width:85%; height:82%; object-fit:cover; border:6px solid black; box-shadow:9px 9px 0 #0003; transform:rotate(-3deg) }
+.art:has(#cover:not([hidden])) .poster { display:none }
+#pickArea { width:min(100%,440px) }
+#pickArea p { color:inherit; font-size:clamp(15px,1.2vw,17px); font-weight:500; line-height:1.4; margin:0 0 18px }
+#pickArea small { display:block; color:inherit; font-size:14px }
+#pickArea b { font:700 14px monospace }
+#pickArea [role=status]:not(:empty) { overflow-wrap:anywhere; margin-top:14px; font-size:14px; font-weight:700; border-left:3px solid currentColor; padding-left:10px }
+#pickArea h2 { font-size:25px }
+.files { flex-wrap:wrap; margin:12px 0 }
+.choose { position:relative; display:flex; align-items:center; gap:14px; width:100%;
+  font-size:18px; padding:17px 22px; border:none; border-radius:4px; margin:0 0 14px; background:#0b0b0b }
+.choose svg { color:var(--gold); width:25px; height:25px }
+.choose::after { content:""; width:24px; height:18px; margin-left:auto; background:currentColor;
+  clip-path:polygon(0 43%,80% 43%,54% 9%,68% 9%,100% 50%,68% 91%,54% 91%,80% 57%,0 57%) }
+.choose:hover { color:var(--gold); background:#20201e }
+.choose:has(input:disabled) { opacity:.75 }
+.choose input,.import input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
+footer { padding:18px var(--gutter); border-top:1.5px solid currentColor; min-height:68px;
+  flex-wrap:wrap; gap:24px; font-size:13px; font-weight:600 }
+footer svg { width:16px; height:16px }
+.privacy { display:flex; align-items:center; gap:8px; margin-right:auto }
+.discLinks { gap:24px; border-left:1px solid #19100070; padding-left:24px }
+footer a,footer button,.import { color:inherit; font:inherit; text-decoration:none; cursor:pointer; background:none; padding:3px 0; border:0 }
+footer a:hover,footer button:hover:not(:disabled),.import:hover { background:none; text-decoration:underline; text-underline-offset:4px }
 .import { position:relative; overflow:hidden }
-.import input { opacity:0; position:absolute; inset:0; width:100%; cursor:pointer }
-.import:focus-within { outline:2px solid white }
-#strip { display:flex; gap:5px; margin-left:auto }
-#strip button { padding:2px }
-#strip img { width:42px; height:34px; display:block; object-fit:cover; border-radius:4px }
-#strip button[aria-pressed=true] { border-color:var(--gold) }
-#photoStatus:not(:empty),#preview { position:absolute; bottom:18px; left:50%; transform:translateX(-50%);
-  background:#111218f5; padding:10px 16px; font-size:14px; border-radius:8px; pointer-events:none; z-index:4 }
+.photoBar { gap:16px }
+#strip { display:flex; gap:6px }
+#strip:empty { display:none }
+#strip button { padding:2px; border:2px solid transparent }
+#strip img { width:38px; height:26px; display:block; object-fit:cover }
+#strip button[aria-pressed=true] { border-color:black }
+#photoStatus:not(:empty),#preview { position:absolute; bottom:76px; left:50%; transform:translateX(-50%);
+  background:#111; padding:10px 16px; font-size:14px; border-radius:4px; pointer-events:none; z-index:4 }
 #preview { font-weight:750; color:var(--gold) }
-#pickArea { padding:clamp(28px,4vw,56px); align-self:center; min-width:0 }
-.eyebrow,h3 { font:700 12px monospace; letter-spacing:1.6px; text-transform:uppercase }
-h1,h2 { line-height:1.1; letter-spacing:-.045em; margin:18px 0 12px }
-h1 { font-size:clamp(30px,3.65vw,47px); font-weight:850; font-style:italic }
+h2 { font-size:32px; line-height:1.1; letter-spacing:-.045em; margin:22px 0 16px }
 p,#notice,small { color:var(--muted) }
-#pickArea p { font-size:16px }
-.files { flex-wrap:wrap }
-#pickArea b { font:600 13px monospace; color:#e3e4ec; background:#ffffff09; border:1px solid #ffffff1c; border-radius:6px; padding:5px 8px }
-#pickArea small { display:block; line-height:1.55; font-size:13px }
-.choose { position:relative; display:flex; align-items:center; justify-content:space-between;
-  font-size:16px; padding:15px 18px; margin:26px 0 14px }
-.choose::after { content:"→"; font-size:22px; line-height:1 }
-.choose input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
-.choose:has(input:disabled) { opacity:.6 }
-#pickArea [role=status]:not(:empty) { overflow-wrap:anywhere; margin-top:10px; color:var(--gold); font-size:14px }
-dialog { color:white; background:var(--surface); border:1px solid #ffffff29; border-radius:16px;
+dialog { color:white; background:var(--surface); border:1px solid #ffffff29; border-radius:8px; border-top:5px solid var(--gold);
   padding:0 24px 24px; width:min(94vw,648px); max-height:88dvh; overscroll-behavior:contain;
   box-shadow:0 18px 60px #0009; scrollbar-color:#484952 transparent }
 dialog::backdrop { background:#05060ad9 }
@@ -86,6 +96,10 @@ dialog.comparing { opacity:0; pointer-events:none }
 dialog.comparing::backdrop { background:transparent }
 #panel > nav { position:sticky; top:0; background:var(--surface); z-index:2; padding:18px 0 14px; border-bottom:1px solid var(--line) }
 #panel nav button { padding:8px 12px; font-size:14px }
+#panel > nav button:not(#done) { border:0; background:transparent; border-radius:0 }
+#panel > nav button[aria-pressed=true] { box-shadow:inset 0 -3px var(--gold) }
+#panel > nav button:hover:not(#done) { color:var(--gold) }
+#panel .import { background:var(--gold); color:var(--ink); padding:9px 14px; border-radius:5px; font-size:14px; font-weight:700 }
 #done { margin-left:auto }
 #panel p { font-size:14px; margin:12px 0 }
 .row,#videoPage label { padding:10px 0; border-bottom:1px solid #ffffff12 }
@@ -102,7 +116,7 @@ dialog.comparing::backdrop { background:transparent }
 #videoPage label:has(:disabled) { color:#91929a }
 #videoPage.legacy .v2:not(#sourceInfo) { display:none }
 h3 { margin:25px 0 6px; color:var(--gold) }
-.monitor { justify-content:space-between; padding:14px; background:#111217; border-radius:9px; font-size:13px }
+.monitor { justify-content:space-between; padding:14px; background:#0d0d0c; border-radius:4px; font-size:13px }
 #videoNote { font-weight:650; color:var(--gold) }
 #sourceInfo { color:var(--muted); font-variant-numeric:tabular-nums }
 #compare { flex:none }
@@ -112,7 +126,8 @@ h3 { margin:25px 0 6px; color:var(--gold) }
 .presets small { display:block; font-size:12px; font-weight:450; margin-top:4px; color:var(--muted) }
 #standardPresets:has(.hdPreset:not([hidden])) { grid-template-columns:repeat(3,1fr) }
 #standardPresets button { padding:16px 12px; font-size:15px }
-.presets button[aria-pressed=true] { box-shadow:inset 0 -3px var(--gold) }
+.presets button[aria-pressed=true] { background:var(--gold); color:var(--ink) }
+.presets button[aria-pressed=true] small { color:inherit }
 #presetStatus { float:right; color:var(--gold); font-size:14px; font-weight:650 }
 #advancedVideo { border-top:1px solid var(--line); margin-top:16px }
 #advancedVideo > summary { cursor:pointer; list-style:none; font-weight:650; padding:16px 2px 2px }
@@ -126,64 +141,134 @@ h3 { margin:25px 0 6px; color:var(--gold) }
   text-align:right; color:var(--gold); font-variant-numeric:tabular-nums }
 #quick { left:12px; display:none }
 main:fullscreen #quick { display:block }
+#panel h2 { font-weight:900; font-style:italic; text-transform:uppercase }
+#panel h2::before { content:""; display:inline-block; width:22px; height:22px; margin:0 12px 0 4px;
+  transform:skewX(-22deg); background:repeating-linear-gradient(90deg,var(--gold) 0 6px,transparent 6px 8px) }
+#panel strong { font-size:16px }
+#meter { border-left:3px solid var(--gold); border-radius:2px; background:#101010ed }
 @media(max-width:1030px) {
-  header svg { display:none }
-  header { padding:12px 16px }
-  #strip img { width:30px; height:28px }
-  .photoBar button,.import { font-size:11px; padding:7px }
+  header { padding:10px 18px }
+  header nav { gap:4px }
+  header nav svg { margin-right:5px }
+  .identity { width:39vw; margin-left:6vw }
+  .photoBar,footer,.discLinks { gap:12px }
+  .discLinks { padding-left:12px }
 }
 @media(max-width:860px) {
-  header { justify-content:center; padding:10px; gap:8px }
-  header nav { margin-left:0 }
+  .version,header nav svg { display:none }
   nav { gap:5px; justify-content:center }
   button,#panel nav button { padding:8px; font-size:12px }
-  .garage { grid-template-columns:1fr; max-width:460px }
-  .art { min-height:clamp(168px,51vw,238px) }
-  .poster { object-position:center 69% }
-  .art span,.art b { display:none }
-  .photoBar { padding:18px 10px 10px }
-  #launch { padding:14px }
-  #pickArea { padding:24px }
+  #full { padding:7px 9px }
+  .identity { width:41vw; margin-left:5vw }
+  .art { width:54% }
+  #pickArea small { font-size:13px }
+  .serial { font-size:11px }
   #meter { font-size:11px }
+}
+@media(max-width:680px), (max-aspect-ratio:1/1) and (min-height:780px) {
+  header { padding:9px 12px; gap:4px }
+  .version { display:none }
+  .brand svg { width:48px }
+  header button,#full { font-size:12px; padding:7px 5px; margin:0 }
+  .hero { flex-direction:column; justify-content:center }
+  .identity { display:contents }
+  .serial,h1,#pickArea { width:min(86vw,385px) }
+  .serial { margin:25px 0 16px }
+  h1 { margin:0 }
+  .art { order:1; position:relative; width:100%; height:clamp(195px,33vh,500px); margin:15px 0; overflow:hidden }
+  .poster { object-position:center; mask-image:linear-gradient(0deg,transparent,#000 8%,#000 100%) }
+  #pickArea { order:2; margin-bottom:24px }
+  #pickArea p { font-size:14px; margin-bottom:12px }
+  .choose { padding:14px 16px; margin-bottom:10px; font-size:16px }
+  footer { justify-content:center; font-size:12px; gap:12px 18px; padding:14px 12px }
+  .privacy { width:100%; justify-content:center }
+  .discLinks { flex-wrap:wrap; justify-content:center; width:100%; border:0; padding:0 }
+  .photoBar { flex-wrap:wrap; justify-content:center }
 }
 @media(max-width:580px) {
   #panel { padding:0 12px 16px }
   #panel > nav { padding-top:12px }
-  #panel nav button,header button { padding:7px 6px }
+  #panel nav button { padding:7px 6px }
   .presets, #standardPresets:has(.hdPreset:not([hidden])) { grid-template-columns:repeat(2,1fr) }
   .presets button { padding:8px; font-size:13px }
   .monitor { flex-wrap:wrap }
-  .files { gap:4px }
-  #pickArea b { font-size:12px; padding:4px }
+  #pickArea b { font-size:12px }
+  #full,#capture { font-size:0 }
+  #full svg,#capture svg { display:block; margin:0 }
 }
-@media(max-height:520px) {
-  .art { display:none }
-  .garage { display:block; max-width:500px }
-  #pickArea { padding:16px }
-  #launch { padding:10px }
-  h1 { margin:6px 0; font-size:26px }
-  .choose { margin:12px 0; padding:10px }
+@media(max-width:359px) {
+  .brand { display:none }
+  header nav { margin:auto }
+  #panel > nav { gap:2px }
+  #panel nav button { font-size:11px }
+}
+@media(max-height:540px) and (min-width:681px) {
+  .identity { margin-block:20px }
+  h1 { width:66%; margin-bottom:14px }
+  .serial { margin-bottom:12px }
+  .choose { padding:10px 16px; margin-bottom:8px }
+  footer { min-height:0; padding-block:10px }
 }
 </style>
 </head>
 <body>
-<header><strong>Ridge Racer <em>Type 4</em></strong><span class="version">WEB 2.0</span>
-<nav><button id="capture" hidden title="Save a race frame as launcher artwork"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>Capture</button><button id="states" title="F2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6"/></svg>Save states</button><button id="controls"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3z M7 9h.1M12 9h.1M17 9h.1M7 12h.1M12 12h.1M17 12h.1M9 15h6"/></svg>Controls</button><button id="graphics"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2 M14 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"/></svg>Graphics</button><button id="full" title="F11"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5"/></svg>Fullscreen</button></nav></header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="r4" viewBox="0 0 405 124">
+    <path fill-rule="evenodd" d="M0 124V0h143q33 0 33 33v29h15v25h-44l57 37h-58L44 64v60zM44 24v37h82V39q0-15-15-15zM211 87V40q0-40 41-40h136v61h17v26h-17v37h-55V87zM264 61h69V24h-50q-19 0-19 19z"/>
+  </symbol>
+</svg>
+<header>
+<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player</span></div>
+<nav aria-label="Player">
+<button id="capture" aria-label="Capture" hidden title="Save a race frame as launcher artwork"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>Capture</button>
+<button id="states" title="F2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6"/></svg>Save states</button>
+<button id="controls"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3z M7 9h.1M12 9h.1M17 9h.1M7 12h.1M12 12h.1M17 12h.1M9 15h6"/></svg>Controls</button>
+<button id="graphics"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2 M14 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"/></svg>Graphics</button>
+<button id="full" aria-label="Fullscreen" title="F11"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5"/></svg>Fullscreen</button>
+</nav>
+</header>
 <main id="stage"><canvas id="canvas" tabindex="0" width="640" height="480"></canvas>
 <div id="raster" aria-hidden="true" hidden></div>
 <div id="preview" role="status" hidden></div>
 <div id="launch">
   <div class="garage">
-    <div class="art">
-      <img class="poster" src="sunset.webp" alt="White touring car on a coastal road at sunset">
-      <img id="cover" hidden alt="Your selected gameplay screenshot">
+    <div class="hero">
+      <div class="art">
+        <img class="poster" fetchpriority="high" alt="" decoding="async">
+        <img id="cover" hidden alt="Your selected gameplay screenshot">
+      </div>
+      <div class="identity">
+        <div class="serial"><b>NTSC-U</b> SLUS-00797</div>
+        <h1>
+          <svg viewBox="0 0 405 173" role="img" aria-label="Ridge Racer Type 4">
+            <use href="#r4" width="405" height="124"/>
+            <text x="390" y="124" font-size="9" font-weight="bold">TM</text>
+            <g transform="translate(0 134) scale(1.109 1)" fill-rule="evenodd">
+              <path id="letter-r" d="M0 39V0h12q8 0 8 8v6q0 5-5 6 5 1 5 6v13h-9V26q0-3-3-3v16zM8 7v9h2q2 0 2-3v-3q0-3-2-3z"/>
+              <path d="M23 0h9v39h-9zM35 0h11q10 0 10 10v19q0 10-10 10H35zM44 7v25q4 0 4-4V11q0-4-4-4zM80 15h-9v-5q0-4-2-4t-2 4v19q0 4 2 4t2-4v-5h-2v-6h11v21h-6l-1-3q-2 3-6 3-9 0-9-10V10Q58 0 69 0t11 10z"/>
+              <path id="letter-e" d="M83 0h17v7h-8v8h7v7h-7v10h8v7H83z"/>
+              <use href="#letter-r" x="112"/>
+              <path d="M133 39l5-39h13l5 39h-9l-1-7h-4l-1 7zM142 25h4l-2-19zM178 16h-9v-6q0-4-2-4t-2 4v19q0 4 2 4t2-4v-7h9v7q0 10-11 10t-11-10V10q0-10 11-10t11 10z"/>
+              <use href="#letter-e" x="98"/>
+              <use href="#letter-r" x="201"/>
+              <path d="M233 0h20v8h-6v31h-9V8h-5zM254 0h9l3 15 3-15h9l-8 23v16h-9V23zM279 39V0h12q9 0 9 9v7q0 9-9 9h-3v14zM288 7v11h1q3 0 3-3v-5q0-3-3-3z"/>
+              <use href="#letter-e" x="220"/>
+              <path d="M335 31v-8l8-23h12v23h3v8h-3v8h-9v-8zM341 23h5V8z" transform="translate(-3)"/>
+            </g>
+          </svg>
+        </h1>
+        <div id="pickArea" role="region" aria-label="Disc selection"><p id="boot" role="status">Loading the player…</p></div>
+      </div>
+    </div>
+    <footer>
+      <div class="privacy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>Disc files stay on this device</div>
       <div class="photoBar">
-        <label class="import">＋ Add photo<input id="importPhoto" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <button id="changeCover"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg> Switch cover</button>
+        <label class="import"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>Add photo<input id="importPhoto" type="file" accept="image/png,image/jpeg,image/webp"></label>
         <button id="clearPhotos" hidden>Clear photos</button><div id="strip"></div>
       </div>
-      <b aria-hidden="true">R4</b><span>RIDGE RACER / TYPE 4</span>
-    </div>
-    <div id="pickArea" role="region" aria-label="Disc selection"><div class="eyebrow">Preparing runtime</div><h1>Starting up…</h1><p id="boot" role="status">Loading the browser build.</p></div>
+      <!-- player-links -->
+    </footer>
   </div>
 </div>
 <div id="photoStatus" role="status"></div>
@@ -389,12 +474,11 @@ if (!document.querySelector('#runtime script')) {
   const required = ['index.js', 'index.wasm', 'index.data'];
   buttons.forEach(button => button.disabled = true);
   area.innerHTML = `
-    <div class="eyebrow">Local player &nbsp; 01 / 02</div>
-    <h1>Open your build</h1>
-    <p>Select these three files together from the same build. You’ll choose your disc next.</p>
+    <h2>Open your build</h2>
+    <p>Select these three files from one trusted build. You’ll choose your disc next.</p>
     <div class="files"><b>index.js</b><b>index.wasm</b><b>index.data</b></div>
     <label class="choose">Choose build files<input type="file" multiple></label>
-    <small>Only open builds you trust. Code runs in this tab and your files stay on this device.</small>
+    <small>This code runs in your browser. Only open builds you trust.</small>
     <div role="status"></div>`;
   const input = area.querySelector('input');
   const status = area.querySelector('[role=status]');
@@ -470,6 +554,21 @@ if (!document.querySelector('#runtime script')) {
   }).observe(status, {childList:true});
   const capture = get('capture');
   const key = 'r4.gallery.v1';
+  const changeCover = get('changeCover');
+  const poster = document.querySelector('.poster');
+  poster.onerror = () => {
+    if (portrait) {
+      portrait = false;
+      paint();
+    } else poster.hidden = true;
+  };
+  let portrait = false;
+  try { portrait = localStorage.getItem('r4.portrait') === '1'; } catch {}
+  changeCover.onclick = () => {
+    portrait = !portrait;
+    try { localStorage.setItem('r4.portrait', portrait ? '1' : '0'); } catch {}
+    paint();
+  };
   let photos = [];
   try {
     const saved = JSON.parse(localStorage.getItem(key));
@@ -477,8 +576,14 @@ if (!document.querySelector('#runtime script')) {
   } catch {}
   function paint() {
     strip.replaceChildren();
+    changeCover.hidden = !!photos.length;
     if (photos.length) cover.src = photos[0];
-    else cover.removeAttribute('src');
+    else {
+      cover.removeAttribute('src');
+      poster.hidden = false;
+      poster.alt = portrait ? 'Race hostess wearing red headphones' : 'Four racing cars sliding around a long bend';
+      poster.src = portrait ? 'paddock.webp' : 'apex.webp';
+    }
     cover.hidden = !photos.length;
     get('clearPhotos').hidden = !photos.length;
     photos.forEach((src, i) => {
