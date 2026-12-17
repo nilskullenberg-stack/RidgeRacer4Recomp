@@ -47,6 +47,18 @@ static void compare(int s) {
         sw_draw_gouraud_triangle(x,y+h,0x1234,x+w,y,0x7766,x+3,y+h/2,0x0030);
         sw_draw_flat_rect(x,y+4,w,5,0xf528);
     }
+    // Direct color, both neutral and raw. Sample the destination itself,
+    // then a page that wraps across x=1023. Input includes transparent texels.
+    sw_set_texture_filter(0);
+    sw_set_texture_window(0);
+    sw_set_semi_transparency(0,0);
+    sw_set_perspective_triangle(0,1,1,1);
+    for (int raw = 0; raw <= 1; ++raw) {
+        sw_set_mask_bits(raw,0);
+        sw_set_color_modulation(raw ? 0 : 128,128,128,raw);
+        sw_draw_textured_triangle(8,10,7,10,119,10,118,10,8,80,7,80,0,0,0x100);
+        sw_draw_textured_triangle(-5,90,0,0,146,90,151,0,19,155,24,65,0,0,0x19f);
+    }
     sw_set_mask_bits(0,0);
     sw_copy_rect(70,30,77,30,163,45);  // horizontal overlap
     sw_copy_rect(2,509,16,510,68,6);    // vertical overlap and wrap

@@ -1083,14 +1083,40 @@
 
 --- a/src/dirty_ram_interp.c
 +++ b/src/dirty_ram_interp.c
-@@ -1380,4 +1380,17 @@
+@@ -1380,4 +1380,43 @@
  static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                              uint32_t *next_pc_out);
 +
 +#if defined(R4_DISC_ONLY) && defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !STARVATION_RING_ENABLED
 +#include "interp-alu.h"
++static inline uint32_t web_dep_mask(uint32_t pc, uint32_t insn);
 +static inline __attribute__((always_inline)) int web_step(
 +        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t *next_pc_out) {
++    // Route only aligned guest RAM through the same timed load and
++    // write barrier as the decoder. Leave BIOS delay slots, MMIO,
++    // address exceptions and widescreen substitutions to the full path.
++    unsigned op = op_field(insn);
++    if ((op == 0x23 || op == 0x2b) && !s_ld_pend_armed &&
++        (pc & 0x1fffffffu) >= DIRTY_RAM_KERNEL_WINDOW_END &&
++        (pc & 0x1fffffffu) < 0x00800000u && !pgxp_enabled()) {
++        unsigned rs = rs_field(insn), rt = rt_field(insn);
++        uint32_t addr = cpu->gpr[rs] + (uint32_t)simm16_field(insn);
++        if (!(addr & 3) && (addr & 0x1fffffffu) < 0x00800000u &&
++            !psx_ws_is_cull_plane_nx_site(pc) && !psx_ws_is_cull_xclip_load_site(pc)) {
++            exec_pc_table_record(pc);
++            *next_pc_out = pc + 4;
++            psx_icache_fetch_interp(cpu, pc);
++            if (op == 0x23) {
++                cpu->gpr[rt] = psx_cyc_load_word(cpu, addr, rt, 1u << rs);
++                cpu->gpr[0] = 0;
++            } else {
++                interp_cyc_step(cpu, web_dep_mask(pc, insn));
++                g_debug_last_store_pc = pc;
++                cpu->write_word(addr, cpu->gpr[rt]);
++            }
++            return 0;
++        }
++    }
 +    if (!web_try_alu(cpu, pc, insn))
 +        return exec_one_fetched(cpu, pc, insn, next_pc_out);
 +    *next_pc_out = pc + 4;
