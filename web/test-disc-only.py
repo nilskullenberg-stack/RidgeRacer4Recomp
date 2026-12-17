@@ -45,7 +45,11 @@ def write_test_disc(folder, workload=None):
         gpu(value)
     for value in (0x0200ff00, 0, 0x00f00140):
         gpu(value, 0x1810)
-    if workload == 'memory':
+    if workload == 'poll':
+        # Wait for an IRQ by polling a stable RAM word, with a load delay
+        # slot and branch delay slot as in a typical disc streaming loop.
+        code.extend([0x3c0a8010, 0xad400000, 0x8d4b0000, 0, 0x1160fffd, 0])
+    elif workload == 'memory':
         # Fixed loop of SW, LW, ADDIU, ADDU, SLL, XOR, ANDI and OR.
         code.extend([0x3c0a8010, 0x240b0055, 0x240c0064])
         start = len(code)
@@ -163,9 +167,15 @@ def check(root, folder, workload=None, scale=1):
                      'work_ms', 'draw_ms', 'wait_ms', 'skipped', 'instructions']
             # Guest instruction counts per NTSC tick on the pinned runtime.
             # Catch skipped execution while allowing partial reporting windows.
-            expected = {'memory': 326804, 'calls': 564480, 'quads': 284970}[workload]
-            assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
-                       for row in samples), samples
+            if workload == 'poll':
+                assert all(row[13] > 0 and row[10] > 0 for row in samples), samples
+            else:
+                expected = {'memory': 326804, 'calls': 564480, 'quads': 284970}[workload]
+                assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
+                           for row in samples), samples
+                # Changing registers or writes must prevent skipping work.
+                assert all(row[13] <= 0 for row in samples), samples
+            names.extend(['decode_ms', 'scale', 'idle_cycles'])
             surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
             assert surface[0] * 3 == surface[1] * 4 and surface[0] >= 320 * scale, surface
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
@@ -179,7 +189,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['calls', 'memory', 'quads'],
+    parser.add_argument('--benchmark', choices=['calls', 'memory', 'quads', 'poll'],
                         help='Report six steady-state samples after boot, using the configured entry PC')
     args = parser.parse_args()
     if args.scale != 1 and not args.benchmark:

@@ -44,30 +44,35 @@ int main(void) {
     double before = tone_error(512), after = tone_error(1024);
     printf("10 kHz RMS error in sample units %.2f -> %.2f\n", before, after);
     assert(after < before * .6);
-    for (int adaptive = 0; adaptive <= 1; ++adaptive) {
-        rab_config cfg;
-        rab_config_defaults(&cfg);
-        cfg.source_rate = 44100;
-        cfg.host_rate = 48000;
-        cfg.phases = 1024;
-        cfg.max_correction = .015;
-        cfg.slew_pp_per_s = 3;
-        rab_bridge bridge;
-        int result = rab_init(&bridge, &cfg);
-        assert(result == 0);
-        bridge.elastic = adaptive;
-        for (int i = 0; i < 500; ++i) {
-            // Produce at full speed, then 44% for 250 callbacks, then recover.
-            int frames = i < 100 || i >= 350 ? 1882 : 828;
-            rab_push(&bridge, input, frames);
-            rab_pull(&bridge, output, 2048);
-            if (i == 80) assert(bridge.playback_rate == 1.0);
-            if (i == 300 && adaptive) assert(bridge.playback_rate < .5);
+    // Include the sustained speeds observed during movie playback.
+    const int speeds[] = {41, 44, 48, 53};
+    for (unsigned n = 0; n < sizeof speeds / sizeof *speeds; ++n) {
+        int speed = speeds[n];
+        for (int adaptive = 0; adaptive <= 1; ++adaptive) {
+            rab_config cfg;
+            rab_config_defaults(&cfg);
+            cfg.source_rate = 44100;
+            cfg.host_rate = 48000;
+            cfg.phases = 1024;
+            cfg.max_correction = .015;
+            cfg.slew_pp_per_s = 3;
+            rab_bridge bridge;
+            int result = rab_init(&bridge, &cfg);
+            assert(result == 0);
+            bridge.elastic = adaptive;
+            for (int i = 0; i < 500; ++i) {
+                // Produce at full speed, then at reduced speed for 250 callbacks, then recover.
+                int frames = i < 100 || i >= 350 ? 1882 : 1882 * speed / 100;
+                rab_push(&bridge, input, frames);
+                rab_pull(&bridge, output, 2048);
+                if (i == 80) assert(bridge.playback_rate == 1.0);
+                if (i == 300 && adaptive) assert(fabs(bridge.playback_rate - speed / 100.0) < .05);
+            }
+            printf("%d%% speed, adaptive %d, missing frames %llu\n", speed, adaptive,
+                   (unsigned long long)bridge.stats.underrun_events);
+            assert(bridge.playback_rate == 1.0);
+            assert((bridge.stats.underrun_events == 0) == adaptive);
+            rab_free(&bridge);
         }
-        printf("Adaptive %d, missing frames %llu\n", adaptive,
-               (unsigned long long)bridge.stats.underrun_events);
-        assert(bridge.playback_rate == 1.0);
-        assert((bridge.stats.underrun_events == 0) == adaptive);
-        rab_free(&bridge);
     }
 }

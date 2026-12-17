@@ -328,7 +328,7 @@ function showDiscPicker(retry, ready) {
     for (const el of levels) el.value = Number.isFinite(value[el.id]) ? value[el.id] : 100;
     color.value = ['soft', 'vivid'].includes(value.color) ? value.color : 'standard';
     showMeter.checked = value.showMeter !== false;
-    adaptiveAudio.checked = value.adaptiveAudio === true;
+    adaptiveAudio.checked = value.adaptiveAudio !== false;
     scanlines.checked = value.scanlines === true;
     edge.checked = value.edge === true;
     const bits = Number.isInteger(value.flags) ? value.flags : 1;

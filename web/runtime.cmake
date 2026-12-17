@@ -2,11 +2,12 @@
 # patch changes, and fail if the pinned runtime no longer matches.
 find_program(PSX_PATCH patch REQUIRED)
 set(web_runtime "${CMAKE_CURRENT_BINARY_DIR}/web-runtime")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/interp-alu.h" "${web_runtime}/src/interp-alu.h" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/hires.h" "${web_runtime}/src/hires.h" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/detail.h" "${web_runtime}/src/detail.h" COPYONLY)
 set(web_patch "${CMAKE_CURRENT_LIST_DIR}/runtime.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${web_patch}")
-set(web_sources main.cpp interrupts.c memory.c gpu.c gpu_sw_renderer.c dirty_ram_interp.c mdec.c frame_pacing.c host_time.c crash_trace.c
+set(web_sources psx_cycles.c main.cpp interrupts.c memory.c gpu.c gpu_sw_renderer.c dirty_ram_interp.c mdec.c frame_pacing.c host_time.c crash_trace.c
     debug_server.c overlay_capture.c gpu_gl_renderer.c)
 configure_file("${PSXRECOMP_ROOT}/runtime/runtime.cmake"
                "${web_runtime}/runtime.cmake" COPYONLY)
@@ -41,4 +42,7 @@ if(R4_DISC_ONLY)
     COMPILE_DEFINITIONS R4_DISC_ONLY=1)
   set_property(SOURCE "${web_runtime}/src/dirty_ram_interp.c" APPEND PROPERTY
     COMPILE_OPTIONS -UPSX_HAS_GAME_DISPATCH)
+  set_property(SOURCE "${web_runtime}/src/dirty_ram_interp.c" APPEND PROPERTY
+    COMPILE_DEFINITIONS R4_DISC_ONLY=1)
+  set_property(SOURCE "${web_runtime}/src/main.cpp" APPEND PROPERTY COMPILE_DEFINITIONS R4_DISC_ONLY=1)
 endif()

@@ -233,14 +233,17 @@ full cadence fits again. Append `?frameskip=0` to disable this for comparison.
 
 ### Testing a CPU-heavy scene
 
-For builds containing the web idle option, append `?idle=1` to the page
-address before boot. This enables PSXRecomp's experimental polling loop
-optimization for this session. It recognizes repeated register states and
-advances guest devices to the next event boundary. The meter shows skipped
-guest cycles per simulated frame. A zero reading means no savings from this
-path in that sample. Compare the same scene for 30 seconds at 1× with
-and without the query. Watch Speed and Underrun. Remove the query and
-reload if timing, input or loading changes. The option defaults off.
+The disc-only browser player detects guest loops waiting for events.
+It requires repeated matching registers and cycle counts without CPU stores
+or memory-mapped I/O. It skips whole iterations, then executes the iteration
+that crosses the next observable event normally. Changing counters do not
+qualify. Expand the meter to see **Idle skip** in guest cycles per tick.
+Zero means no work was skipped in that sample.
+
+For comparison, append `?idle=0` to the URL before boot. Use this option if
+loading, input or timing changes. Personal builds retain their configured
+default and can opt in with `?idle=1`. Use the same scene and settings when
+comparing **Work**, **Speed** and **Underrun**.
 
 ## Graphics
 
@@ -349,8 +352,25 @@ with the spelling used in the CUE.
 
 Enable **Slow audio when the queue runs low** to trade pitch for fewer gaps
 when simulation falls behind. Playback returns to normal as the buffer fills.
-This setting is off by default. It cannot recover lost simulation time or
+New profiles enable this by default. Saved preferences still apply. It cannot recover lost simulation time or
 cover a long stall in the browser's audio callback.
+
+## Interpreter checks
+
+After configuring a web build in `build/web`, test arithmetic, register
+dependencies, cycle deadlines and fallback guards against the runtime headers.
+
+```sh
+emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -DPSX_ENABLE_BLOCK_CYCLES=1 \
+    -DPSX_NO_DEBUG_TOOLS=1 -DR4_DISC_ONLY=1 -Ipsxrecomp/runtime/include \
+    -Ibuild/web/web-runtime/src -Ipsxrecomp/runtime/src web/test-interp.c \
+    -o build/web/test-interp.js
+node build/web/test-interp.js
+```
+
+Use `python3 web/test-disc-only.py STAGED_DIRECTORY --benchmark poll` for a
+synthetic RAM wait loop. The memory, calls and quads workloads check that
+active work still runs. These tests need Chromium, Playwright, pycdlib and Pillow.
 
 ## Local checks
 
