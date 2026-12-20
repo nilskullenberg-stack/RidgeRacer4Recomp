@@ -4,8 +4,11 @@
 #include "dirty_ram_interp.c"
 
 uint64_t psx_cycle_count, psx_next_service_cycle;
-uint32_t g_psx_cyc_batch;
-int g_event_step_conservative;
+uint32_t g_psx_cyc_batch, g_psx_cyc_batch_limit;
+uint64_t g_psx_cycle_fast_limit;
+int g_event_step_conservative, psx_in_device_service;
+void psx_devices_service_to_now(void) { assert(0 && "unexpected device deadline"); }
+void psx_advance_cycles_slow(uint32_t cycles) { (void)cycles; assert(0 && "unexpected slow path"); }
 uint32_t g_psx_icache_tv[1024];
 int g_psx_icache_active;
 static int pgxp, backdrop, angle, bias;
@@ -41,6 +44,8 @@ int main(void) {
         uint32_t arg = (rs << 21) | (rt << 16) | imm;
         uint32_t ops[][2] = {
             {reg, b << sh}, {reg | 2, b >> sh}, {reg | 3, (uint32_t)((int32_t)b >> sh)},
+            {reg | 4, b << (a & 31)}, {reg | 6, b >> (a & 31)},
+            {reg | 7, (uint32_t)((int32_t)b >> (a & 31))},
             {reg | 33, a + b}, {reg | 36, a & b}, {reg | 37, a | b},
             {reg | 38, a ^ b}, {reg | 39, ~(a | b)},
             {arg | (9u << 26), a + (int16_t)imm}, {arg | (12u << 26), a & imm},
@@ -65,6 +70,7 @@ int main(void) {
     // Refusals leave the original decoder a clean state.
     int *gates[] = {&pgxp, &backdrop, &angle, &bias, &s_ld_pend_armed,
                     &g_event_step_conservative, &g_precise_mode, &g_ls_replay_active};
+    before.read_absorb[before.read_absorb_which] = 0;
     cpu = before;
     psx_cycle_count = 100;
     for (unsigned k = 0; k < sizeof gates / sizeof *gates; ++k) {
@@ -83,5 +89,39 @@ int main(void) {
     psx_next_service_cycle = 101;
     assert(!web_try_alu(&cpu, pc, 0x24420001));
     assert(!memcmp(&before, &cpu, sizeof cpu) && psx_cycle_count == 100);
-    puts("49,152 integer operations and fallback gates passed.");
+    // Compare the clock and load interlock with the real decoder path.
+    // At equality, leave everything untouched for device service.
+    const uint32_t word = 0x24420001;
+    for (unsigned batch = 1; batch < 64; ++batch) {
+        for (unsigned absorbed = 0; absorbed <= 1; ++absorbed) {
+            for (unsigned room = batch; room <= batch + 2; ++room) {
+                cpu = before;
+                cpu.read_absorb[cpu.read_absorb_which] = absorbed;
+                CPUState ref = cpu;
+                psx_cycle_count = 100;
+                psx_next_service_cycle = 100 + room;
+                g_psx_cyc_batch = batch;
+                g_psx_cyc_batch_limit = 64;
+                int handled = web_try_alu(&cpu, pc, word);
+                if (!handled) {
+                    assert(room <= batch + 1 && (!absorbed || room == 1));
+                    assert(!memcmp(&cpu, &ref, sizeof cpu));
+                    assert(psx_cycle_count == 100 && g_psx_cyc_batch == batch &&
+                           g_psx_cyc_batch_limit == 64);
+                    continue;
+                }
+                uint64_t cycles = psx_cycle_count;
+                unsigned pending = g_psx_cyc_batch, limit = g_psx_cyc_batch_limit;
+                psx_cycle_count = 100;
+                g_psx_cyc_batch = batch;
+                g_psx_cyc_batch_limit = 64;
+                interp_cyc_step(&ref, psx_cyc_dep_res_mask(word));
+                ++ref.gpr[2];
+                assert(!memcmp(&cpu, &ref, sizeof cpu));
+                assert(cycles == psx_cycle_count && pending == g_psx_cyc_batch &&
+                       limit == g_psx_cyc_batch_limit);
+            }
+        }
+    }
+    puts("61,440 integer operations, batch timing and fallback gates passed.");
 }

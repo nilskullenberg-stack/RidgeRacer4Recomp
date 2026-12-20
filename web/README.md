@@ -409,6 +409,13 @@ emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -DPSX_ENABLE_BLOCK_CYCLES=1 \
 node build/web/test-interp.js
 ```
 
+When a RAM load leaves cycles pending, a subsequent integer operation
+can still use the fast path. An absorbed instruction leaves the batch
+pending. A charged instruction publishes it only when the combined cost
+stays strictly below the device deadline. At the deadline the original
+decoder handles service. The test compares the clock, pending cycles and
+registers against the runtime's `interp_cyc_step` for batches of 1–63 cycles.
+
 Use `python3 web/test-disc-only.py STAGED_DIRECTORY --benchmark poll` for a
 synthetic RAM wait loop. The memory, calls and quads workloads check that
 active work still runs. These tests need Chromium, Playwright, pycdlib and Pillow.
