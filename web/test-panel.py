@@ -119,7 +119,9 @@ def check_launch(page, web, script):
         window.FS = {mkdirTree() {}, readdir: () => [], writeFile() {}};
         return await pickDisc(false);
     }""") == "/disc/game.cue"
+    assert page.locator(".poster").get_attribute("src") is None
     page.evaluate("void pickDisc(true)")
+    assert page.locator(".poster").get_attribute("src") == "paddock.webp"
     assert "Unable to open" in page.inner_text("#pickArea")
     page.unroute(origin + "**", serve)
 
@@ -301,6 +303,7 @@ def check_panel(page):
     # The observed slow menu spent almost all its time outside presentation.
     menu = "Module.reportFrame(24.3, .62, 0, 378.7, 0, 62, 25.1, 1, 1, 0, 246, 0, 1, 2345)"
     assert all(page.evaluate(menu) == 0 for _ in range(5))
+    assert "Over budget by 9.4 ms" in meter.inner_text()
     assert "Idle skip 2345 cycles/frame" in meter.inner_text()
     slow = "Module.reportFrame(36, 0.60, 5, 400, 0, 45, 22, 5, 0.8, 0, 12345)"
     assert page.evaluate(slow) == 0
@@ -313,6 +316,7 @@ def check_panel(page):
     page.wait_for_function("!!document.fullscreenElement")
     assert meter.is_visible()
     page.evaluate("Module.reportFrame(59.94, 1, 150, 0, 0, 42, 11, 1, 4, 0, 11000, 2.4, 2)")
+    assert "Over budget" not in meter.inner_text()
     assert "Video decode 2.4 ms · 2×" in meter.inner_text()
     page.evaluate("Module.reportFrame(40, 0.67, -1, 0, 0, 0)")
     assert "Audio stats unavailable" in meter.inner_text()
