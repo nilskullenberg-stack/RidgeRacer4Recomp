@@ -11,7 +11,7 @@ you can optionally [open a personal recompiled build](https://r4-web-launcher-97
 Both modes require your own disc. This unofficial project excludes the disc,
 game executable and compiled game.
 
-**[Get the web release](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/releases/tag/v2.0.0)** ·
+**[Get the web release](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/releases/tag/v3.0.0)** ·
 **[First launch and troubleshooting](web/README.md)** ·
 **[Report a problem](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/issues)**
 
@@ -21,7 +21,7 @@ Use a Linux machine with an activated Emscripten SDK and the
 [required tools](web/README.md). Clone the release with Git.
 
 ```sh
-git clone --branch v2.0.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+git clone --branch v3.0.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
 cd RidgeRacer4Recomp
 mkdir -p input
 ```
@@ -45,7 +45,9 @@ open while playing. Press Ctrl+C to stop.
 Open **Graphics → Balanced** in a race for 2× 3D rendering. Click **Compare
 1×** to see the original and supersampled images in sequence. Change the
 scale from 1× to 4× during play. Use **Crisp** for a lighter 1× option.
-Click the FPS meter for active dimensions, speed and audio diagnostics.
+On Ultra or Maximum, enable **Adaptive resolution** to let the player
+step down to 2× under sustained load. Click the FPS meter for frame timing,
+active dimensions, speed and audio diagnostics.
 The [browser guide](web/README.md) covers the 12 save slots, remapping,
 audio and graphics. Saves live in your browser profile.
 

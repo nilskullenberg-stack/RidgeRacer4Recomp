@@ -32,7 +32,13 @@ def write_test_disc(folder, workload=None):
         code.extend([
             # JR must sample ra before the slot overwrites it. Trap if
             # the slot was skipped, or if execution returns to the wrong PC.
-            jal + 2, 0, 0x17e0ffff, 0,
+            # Copy the new link to t7 in the JAL slot. JR then clears ra.
+            jal + 2, 0x03e07821, 0x17e0ffff, 0,
+            0x3c0e8007, 0x35ced8fc, 0x15eeffff, 0,  # t7 == entry + 8
+            # J skips the trap, preserves ra and executes its slot once.
+            0x08000000 | (((entry + 12 * 4) >> 2) & 0x03ffffff),
+            0x25ef0001, 0x1000ffff, 0,
+            0x25ce0001, 0x15eeffff, 0, 0x17e0ffff, 0,
             0x24020000, jal, 0x24420001,       # v0 = 0, call with v0 += 1
             0x3c0a8008, 0x3c092442, 0x35290002,
             0xad49e004,                        # overwrite sub + 4 with addiu v0,v0,2
@@ -234,6 +240,25 @@ def check(root, folder, workload=None, scale=1, assist=False):
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
             print(json.dumps(dict(workload=workload, scale=scale, canvas=surface,
                                   medians=medians, samples=samples)), flush=True)
+        if not workload:
+            # Save a real Wasm frame. This synthetic program fills the screen
+            # green so an empty, stale or channel-swapped preview is detectable.
+            page.click('#states')
+            row = page.locator('#slots .row').first
+            row.get_by_text('Save', exact=True).click()
+            image = row.locator('img')
+            image.wait_for()
+            pixel = image.evaluate('''async image => {
+                await image.decode();
+                const ctx = document.createElement('canvas').getContext('2d');
+                ctx.drawImage(image, 0, 0);
+                return Array.from(ctx.getImageData(64,48,1,1).data);
+            }''')
+            assert pixel[1] > 220 and max(pixel[0], pixel[2]) < 25, pixel
+            load = row.get_by_text('Load', exact=True)
+            if load.is_enabled():
+                load.click()
+                page.wait_for_function("document.getElementById('result').textContent.startsWith('Loaded')")
         assert set(requests) == {('GET', name) for name in assets}, requests
         browser.close()
 

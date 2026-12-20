@@ -25,7 +25,7 @@ static inline int web_try_charge(CPUState *cpu) {
 static __attribute__((noinline)) int web_try_alu(
         CPUState *cpu, uint32_t pc, uint32_t insn) {
     unsigned op = op_field(insn);
-    if (op && op != 9 && (op < 12 || op > 14)) return 0;
+    if (op && op != 9 && (op < 12 || op > 15)) return 0;
     unsigned rs = rs_field(insn), rt = rt_field(insn), rd = rd_field(insn);
     unsigned dst = op ? rt : rd;
     unsigned a = cpu->gpr[rs], b = cpu->gpr[rt], value;
@@ -38,6 +38,10 @@ static __attribute__((noinline)) int web_try_alu(
         case 6: value = b >> (a & 31); break;
         case 7: value = (uint32_t)((int32_t)b >> (a & 31)); break;
         case 0x21: value = a + b; break;
+        case 0x23:
+            if (!rs && psx_ws_is_cull_negsub_site(pc)) return 0;
+            value = a - b;
+            break;
         case 0x24: value = a & b; break;
         case 0x25: value = a | b; break;
         case 0x26: value = a ^ b; break;
@@ -54,7 +58,12 @@ static __attribute__((noinline)) int web_try_alu(
         }
         case 12: value = a & imm16_field(insn); break;
         case 13: value = a | imm16_field(insn); break;
-        default: value = a ^ imm16_field(insn); break;
+        case 14: value = a ^ imm16_field(insn); break;
+        default: // LUI has no source register dependency.
+            if (psx_ws_is_signed_x_bound_site(pc, insn)) return 0;
+            rs = 0;
+            value = (uint32_t)imm16_field(insn) << 16;
+            break;
         }
     }
     if (s_ld_pend_armed || g_ls_replay_active || g_event_step_conservative ||

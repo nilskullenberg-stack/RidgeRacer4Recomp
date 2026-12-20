@@ -17,6 +17,9 @@ int psx_ws_backdrop_preload(void) { return backdrop; }
 int psx_ws_angle_site(uint32_t pc, uint32_t insn, uint32_t *out) { return angle; }
 int psx_ws_is_cull_bias_site(uint32_t pc) { return bias; }
 
+int psx_ws_is_cull_negsub_site(uint32_t pc) { return bias; }
+int psx_ws_is_signed_x_bound_site(uint32_t pc, uint32_t insn) { return bias; }
+
 static uint32_t random_word(void) {
     static uint32_t seed = 77;
     return seed = seed * 1664525u + 1013904223u;
@@ -46,10 +49,11 @@ int main(void) {
             {reg, b << sh}, {reg | 2, b >> sh}, {reg | 3, (uint32_t)((int32_t)b >> sh)},
             {reg | 4, b << (a & 31)}, {reg | 6, b >> (a & 31)},
             {reg | 7, (uint32_t)((int32_t)b >> (a & 31))},
-            {reg | 33, a + b}, {reg | 36, a & b}, {reg | 37, a | b},
+            {reg | 33, a + b}, {reg | 35, a - b}, {reg | 36, a & b}, {reg | 37, a | b},
             {reg | 38, a ^ b}, {reg | 39, ~(a | b)},
             {arg | (9u << 26), a + (int16_t)imm}, {arg | (12u << 26), a & imm},
-            {arg | (13u << 26), a | imm}, {arg | (14u << 26), a ^ imm}
+            {arg | (13u << 26), a | imm}, {arg | (14u << 26), a ^ imm},
+            {arg | (15u << 26), imm << 16}
         };
         for (unsigned k = 0; k < sizeof ops / sizeof *ops; ++k) {
             uint32_t word = ops[k][0];
@@ -80,6 +84,10 @@ int main(void) {
     }
     assert(!web_try_alu(&cpu, pc, 0x03e00008)); // jr ra
     assert(!web_try_alu(&cpu, pc, 0x8d4d0000)); // lw
+    bias = 1;
+    assert(!web_try_alu(&cpu, pc, 0x00020823));
+    assert(!web_try_alu(&cpu, pc, 0x3c028000));
+    bias = 0;
     *tag = 0;
     assert(!web_try_alu(&cpu, pc, 0x24420001));
     *tag = pc;
@@ -123,5 +131,5 @@ int main(void) {
             }
         }
     }
-    puts("61,440 integer operations, batch timing and fallback gates passed.");
+    puts("69,632 integer operations, batch timing and fallback gates passed.");
 }

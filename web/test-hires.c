@@ -88,7 +88,40 @@ static void frame(int s, int i) {
     sw_render_display_hires(output,320*s*4,0,0,320,240);
 }
 
+#ifdef TEST_WEB_DETAIL
+// A small palette gives repeated neighbors, transparent cutouts, and colors
+// differing only in the semi-transparency bit. Check every corner and border.
+static int check_expansion(void) {
+    static WebPage page;
+    static uint16_t src[65536];
+    const uint16_t colors[] = {0, 1, 0x1234, 0x7fff, 0x8000, 0x8001, 0x9234, 0xffff};
+    unsigned state = 42;
+    for (int i = 0; i < 65536; ++i) {
+        state = state*1664525u + 1013904223u;
+        src[i] = colors[state >> 29];
+    }
+    web_expand(&page, src);
+    for (int y = 0; y < 512; ++y) {
+        for (int x = 0; x < 512; ++x) {
+            int i = (y/2)*256 + x/2;
+            uint16_t c = src[i];
+            if (c && x >= 2 && x < 510 && y >= 2 && y < 510 &&
+                src[i-1] != src[i+1] && src[i-256] != src[i+256])
+                c = web_corner(c, src[i+((x&1) ? 1 : -1)], src[i+((y&1) ? 256 : -256)]);
+            if (page.hd[y*512+x] != c) {
+                fprintf(stderr, "HD texture mismatch at %d,%d\n", x, y);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+#endif
+
 int main(void) {
+#ifdef TEST_WEB_DETAIL
+    if (!check_expansion()) return 1;
+#endif
     for (unsigned i = 0; i < 1024*512; ++i)
         input[i] = i%9 ? (uint16_t)((i*33504491u)>>8) : 0;
     sw_renderer_init(pixels);

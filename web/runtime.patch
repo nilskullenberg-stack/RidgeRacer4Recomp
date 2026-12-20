@@ -249,7 +249,7 @@
 +            web_last_nearest = want_nearest;
          }
      }
-@@ -7529,5 +7622,179 @@
+@@ -7529,5 +7622,194 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -280,6 +280,7 @@
 +                SDL_RenderSetLogicalSize(sdl_renderer, w, 480 * scale);
 +                s_sw_hold_valid = 0;
 +                s_force_present_after_load = true;
++                web_source_w = web_source_h = 0;
 +                web_last_nearest = -1;
 +                smooth_60_reset();
 +            }
@@ -294,13 +295,17 @@
 +
 +static void web_report_frame(bool resumed) {
 +    const double now = emscripten_get_now();
-+    static double start;
++    static double start, previous, intervals[128];
++    static unsigned samples;
++    if (previous && !resumed && samples < 128)
++        intervals[samples++] = now - previous;
++    previous = now;
 +    static uint64_t last_interpreted, last_idle;
 +    static unsigned frames;
 +    static uint64_t last_missing, last_dropped;
 +    if (!start || resumed) {
 +        start = now;
-+        frames = web_skipped = 0;
++        frames = web_skipped = samples = 0;
 +        web_max_pull_gap = 0;
 +        if (s_drc_ready) {
 +            rab_stats st;
@@ -317,6 +322,9 @@
 +    ++frames;
 +    const double elapsed = now - start;
 +    if (elapsed < 1000.0) return;
++    std::sort(intervals, intervals + samples);
++    const double p95 = samples ? intervals[(samples * 95 - 1) / 100] : 0;
++    samples = 0;
 +    // SDL2's single-threaded browser callback cannot race this snapshot.
 +    double fill = -1, missing = 0, dropped = 0;
 +    if (s_drc_ready && g_audio_host_rate > 0) {
@@ -363,7 +371,10 @@
 +    EM_ASM({
 +        Module['sourceSize'] = ([$0, $1, $2, $3]);
 +        Module['movieStall'] = $4;
-+    }, web_source_w, web_source_h, web_active_scale, web_movie, stall);
++        Module['frameP95'] = $5;
++        Module['audioRate'] = $6;
++    }, web_source_w, web_source_h, web_active_scale, web_movie, stall, p95,
++       s_drc_ready ? s_drc.playback_rate : 0.0);
 +    web_reduce_presents = EM_ASM_INT({
 +        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 +    }, web_presents * 1000.0 / elapsed, speed, fill, missing, dropped,
@@ -380,6 +391,10 @@
 +    const int request = EM_ASM_INT({ return Module['states'].take(); });
 +    if (request) {
 +        const int slot = (request > 0 ? request : -request) - 1;
++        if (request > 0 && sdl_pixel_buf && web_source_w > 0 && web_source_h > 0)
++            EM_ASM({
++                Module['states'].thumbnail(HEAPU32, $0 >>> 2, $1, $2);
++            }, sdl_pixel_buf, web_source_w, web_source_h);
 +        if (!savestate_submit_slot(slot, request > 0))
 +            psx_frontend_on_savestate_notify(request < 0, slot, 0);
 +    }
@@ -524,7 +539,19 @@
          psx_rewind_set_depth((uint32_t)g_rewind_depth);
 --- a/src/interrupts.c
 +++ b/src/interrupts.c
-@@ -1090,9 +1090,18 @@
+@@ -622,4 +622,11 @@
+  * rewind or load#N can hit the 16K poll edge at a different guest point. */
+ static uint32_t s_fast_maintenance = 0;
++
++/* Idle skipping can span many frames between maintenance polls. Check
++ * queued browser requests sooner, at the same safe interrupt boundaries. */
++extern int savestate_pending(void);
++static inline int web_maintenance_due(uint64_t count) {
++    return !(count & 0x3FFFu) || (!(count & 63u) && savestate_pending());
++}
+
+ uint32_t psx_last_irq_check_pc(void) { return s_last_interrupt_check_pc; }
+@@ -1090,9 +1097,18 @@
  }
 
 +/* Keep the large setjmp frame and its Emscripten exception handling off the
@@ -543,14 +570,28 @@
 +#endif
      /* Publish this edge's resume PC BEFORE deferred present flush. The MotK
       * CDA0 gate reads s_last_interrupt_check_pc; leaving it at the previous
-@@ -1155,5 +1164,5 @@
+@@ -1155,5 +1171,5 @@
       * across peers. Edge PC + I_STAT are guest-deterministic; the wait
       * ping-pong reaches B a few instructions later, so no starvation. */
 -    if (!in_exception && psx_netplay_active()) {
 +    if (!in_exception && np_active) {
          const uint32_t wait_a = 0x8006CD54u;
          const uint32_t wait2_a = 0x800768C8u;
-@@ -1249,4 +1258,9 @@
+@@ -1177,5 +1193,5 @@
+         if (!(sr & 0x01u) || !(sr & (1u << 10))) {
+             s_irq_path_fast_sr++;
+-            if ((++s_fast_maintenance & 0x3FFFu) == 0) {
++            if (web_maintenance_due(++s_fast_maintenance)) {
+                 extern void savestate_poll(CPUState* cpu, uint32_t resume_pc);
+                 extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
+@@ -1231,5 +1247,5 @@
+         if ((i_stat & i_mask) == 0 && sw_pending == 0) {
+             s_irq_path_fast_none++;
+-            if ((++s_fast_maintenance & 0x3FFFu) == 0) {
++            if (web_maintenance_due(++s_fast_maintenance)) {
+                 extern void savestate_poll(CPUState* cpu, uint32_t resume_pc);
+                 extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
+@@ -1249,4 +1265,9 @@
          PSX_CHECK_INTERRUPTS_RETURN();
 
 +    web_check_irq_slow(cpu, sw_pending, np_present_after_irq);
@@ -560,6 +601,13 @@
 +    extern int g_ls_suppress_record;
      /* Mid path: unmasked IRQ already pending, ordinary compiled edge.
       * MotK VLC / FMV spend most BB edges here (sticky CD/VBlank bits).
+@@ -1260,5 +1281,5 @@
+         g_ls_suppress_record++;
+         total_checks++;
+-        if ((total_checks & 0x3FFFu) == 0) {
++        if (web_maintenance_due(total_checks)) {
+             extern void savestate_poll(CPUState* cpu, uint32_t resume_pc);
+             extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
 --- a/src/memory.c
 +++ b/src/memory.c
 @@ -629,5 +629,12 @@
@@ -1381,7 +1429,20 @@
 +    b->playback_rate = 1.0;
      b->cur_step = cfg->source_rate / cfg->host_rate;
      b->err_lp   = 0.0;
-@@ -321,5 +324,22 @@
+@@ -247,4 +250,5 @@
+     const double cap_lim = (double)(b->cap - 1);
++    int64_t w = (int64_t)(b->in_count % (uint64_t)b->cap);
+     for (int f = 0; f < frames; ++f) {
+         if (fill >= cap_lim) {
+             /* Overflow emergency: producer outran consumer past the ring. Drop the
+@@ -257,5 +261,5 @@
+-        int64_t w = (int64_t)(b->in_count % (uint64_t)b->cap);
+         float *slot = b->ring + w * ch;
++        if (++w == b->cap) w = 0;
+         for (int c = 0; c < ch; ++c)
+             slot[c] = (float)in[f * ch + c] * (1.0f / 32768.0f);
+         b->in_count++;
+@@ -321,5 +325,26 @@
 
      double gstep = 1.0 / (b->cfg.host_rate * 0.003); /* ~3ms fade in/out */
 -    double step  = b->cur_step;
@@ -1403,16 +1464,22 @@
 +    }
 +    double delta = frames > 0 ? (target - rate) / frames : 0.0;
 +    b->playback_rate = target;
++    // Advance the ring origin only at wraps. A callback usually consumes
++    // thousands of samples from the same revolution of the source ring.
++    int64_t first = (int64_t)b->out_pos - b->half + 1;
++    int64_t origin = first - first % b->cap;
 
      for (int f = 0; f < frames; ++f) {
-@@ -335,7 +355,17 @@
+@@ -335,7 +360,19 @@
              if (phase >= b->cfg.phases) phase = b->cfg.phases - 1;
              const float *cz = b->coeffs + (size_t)phase * b->cfg.taps;
 -            for (int k = 0; k < b->cfg.taps; ++k) {
 -                int64_t m = i - b->half + 1 + k;
 -                const float *sl = b->ring + (m % b->cap) * ch;
-+            // Wrap once per output frame instead of an i64 remainder per tap.
-+            size_t pos = (size_t)((i - b->half + 1) % b->cap);
++            int64_t offset = i - b->half + 1 - origin;
++            if (offset >= b->cap) { origin += b->cap; offset -= b->cap; }
++            if (offset >= b->cap) offset %= b->cap;
++            size_t pos = (size_t)offset;
 +            if (ch == 2 && pos + b->cfg.taps <= (size_t)b->cap) {
 +                // The usual stereo window is contiguous. Keep the same
 +                // summation order without channel or wrap checks per tap.
