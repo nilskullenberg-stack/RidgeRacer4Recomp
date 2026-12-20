@@ -95,7 +95,7 @@
 +#endif
  }
 
-@@ -5301,5 +5337,34 @@
+@@ -5301,5 +5337,42 @@
  static void netplay_hold_last_present_tick(void);
 
 +extern "C" void web_scanout15(const GpuDisplayInfo*, uint32_t*, uint32_t, uint32_t);
@@ -103,6 +103,14 @@
 +static bool web_every_frame, web_compare;
 +static int web_last_nearest = -1;
 +static int web_source_w, web_source_h, web_active_scale, web_movie;
++#ifdef R4_DISC_ONLY
++extern "C" unsigned web_movie_stall;
++static unsigned web_slow_windows, web_fast_windows;
++static bool web_movie_auto;
++static void web_reset_movie() {
++    web_movie_stall = web_slow_windows = web_fast_windows = 0;
++}
++#endif
 +extern "C" void web_detail_frame(unsigned, int);
 +static void web_apply_filters(int settings) {
 +    web_detail_frame((settings >> 6) & 3, settings & 2048);
@@ -241,7 +249,7 @@
 +            web_last_nearest = want_nearest;
          }
      }
-@@ -7529,5 +7622,149 @@
+@@ -7529,5 +7622,179 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -332,10 +340,30 @@
 +    last_interpreted = g_dirty_ram_insns_run;
 +    const double idle = g_idle_skip_enabled <= 0 ? -1.0 :
 +        (g_idle_skip_cycles >= last_idle ? double(g_idle_skip_cycles - last_idle) / frames : 0);
++    unsigned stall = 0;
++#ifdef R4_DISC_ONLY
++    stall = web_movie_stall;
++    // Only reduce guest CPU throughput during sustained 24-bit overload.
++    // Keep device deadlines intact and restore one step at a time with headroom.
++    if (web_movie && web_movie_auto && !psx_netplay_active()) {
++        web_slow_windows = speed < 0.94 && work > 11 && interpreted > 60000
++            ? web_slow_windows + 1 : 0;
++        web_fast_windows = speed > 0.985 && work + draw < 9
++            ? web_fast_windows + 1 : 0;
++        if (web_slow_windows >= 2 && stall < 3) {
++            ++web_movie_stall;
++            web_slow_windows = 0;
++        } else if (web_fast_windows >= 5 && stall) {
++            --web_movie_stall;
++            web_fast_windows = 0;
++        }
++    } else web_reset_movie();
++#endif
 +    last_idle = g_idle_skip_cycles;
 +    EM_ASM({
 +        Module['sourceSize'] = ([$0, $1, $2, $3]);
-+    }, web_source_w, web_source_h, web_active_scale, web_movie);
++        Module['movieStall'] = $4;
++    }, web_source_w, web_source_h, web_active_scale, web_movie, stall);
 +    web_reduce_presents = EM_ASM_INT({
 +        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 +    }, web_presents * 1000.0 / elapsed, speed, fill, missing, dropped,
@@ -358,10 +386,17 @@
 +    const int video = EM_ASM_INT({
 +        const reload = Module['reloadPack'];
 +        Module['reloadPack'] = false;
-+        return (reload ? 2048 : 0) | Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0) |
++        return (Module['movieAssist'] ? 4096 : 0) | (reload ? 2048 : 0) | Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0) |
 +               (Module['compareNative'] ? 32 : 0) | (Module['requestedScale'] << 8);
 +    });
 +    web_apply_filters(video);
++#ifdef R4_DISC_ONLY
++    web_movie_auto = (video & 4096) != 0;
++    GpuDisplayInfo mode;
++    gpu_get_display_info(&mode);
++    if (!web_movie_auto || !mode.depth24 || mode.disabled || request || psx_netplay_active())
++        web_reset_movie();
++#endif
 +    const int requested = (video >> 8) & 7;
 +    if (requested >= 1 && requested <= SW_MAX_INTERNAL_SCALE && requested != g_video_scale)
 +        web_resize(requested);
@@ -381,6 +416,9 @@
 +        s_frame_pacer = FramePacer{ 0 };
 +        web_last_pull = 0;
 +        web_reduce_presents = false;
++#ifdef R4_DISC_ONLY
++        web_reset_movie();
++#endif
 +        if (playing) SDL_PauseAudioDevice(sdl_audio_device, 0);
 +    }
 +    web_report_frame(hidden);
@@ -1108,15 +1146,29 @@
 
 --- a/src/dirty_ram_interp.c
 +++ b/src/dirty_ram_interp.c
-@@ -1380,4 +1380,43 @@
+@@ -257,3 +257,7 @@
+ static inline void exec_pc_table_record(uint32_t pc) {
++#if defined(R4_DISC_ONLY) && defined(PSX_NO_DEBUG_TOOLS)
++    // No offline overlay capture in the browser disc player.
++    return;
++#endif
+     uint32_t phys = pc & 0x1FFFFFFFu;
+     if (phys < 2u * 1024u * 1024u && (phys & 3u) == 0u) {
+@@ -1380,4 +1380,49 @@
  static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                              uint32_t *next_pc_out);
 +
 +#if defined(R4_DISC_ONLY) && defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !STARVATION_RING_ENABLED
 +#include "interp-alu.h"
++unsigned web_movie_stall;
++static void exec_delay_slot(CPUState *cpu, uint32_t pc);
 +static inline uint32_t web_dep_mask(uint32_t pc, uint32_t insn);
 +static inline __attribute__((always_inline)) int web_step(
 +        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t *next_pc_out) {
++    // Optional movie wait states. Use the normal device scheduler, even
++    // when a deadline falls inside the additional cycles.
++    if (web_movie_stall && !g_ls_replay_active && !g_precise_mode)
++        psx_advance_cycles(web_movie_stall);
 +    // Route only aligned guest RAM through the same timed load and
 +    // write barrier as the decoder. Leave BIOS delay slots, MMIO,
 +    // address exceptions and widescreen substitutions to the full path.
@@ -1195,11 +1247,30 @@
 +#endif
      if (pc_entry) pc_entry->hits++;
      {
-@@ -3005,5 +3036,5 @@
+@@ -3005,5 +3036,24 @@
  #endif
          cosim_exec_one_begin();
 -        int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
++#if defined(R4_DISC_ONLY) && defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !STARVATION_RING_ENABLED
++        // Common BEQ/BNE. Snapshot the condition before the delay slot,
++        // then use the usual transfer path including its interrupt pump.
++        int transferred;
++        if ((op_field(insn) & ~1u) == 4 && !s_ld_pend_armed &&
++            (pc & 0x1fffffffu) >= DIRTY_RAM_KERNEL_WINDOW_END &&
++            (pc & 0x1fffffffu) < 0x00800000u && !pgxp_enabled() &&
++            !g_ls_replay_active && !g_precise_mode) {
++            if (web_movie_stall) psx_advance_cycles(web_movie_stall);
++            psx_icache_fetch_interp(cpu, pc);
++            interp_cyc_step(cpu, web_dep_mask(pc, insn));
++            int equal = cpu->gpr[rs_field(insn)] == cpu->gpr[rt_field(insn)];
++            int taken = equal ^ (op_field(insn) & 1u);
++            exec_delay_slot(cpu, pc + 4);
++            cpu->pc = taken ? pc + 4u + ((uint32_t)simm16_field(insn) << 2) : pc + 8u;
++            transferred = 1;
++        } else transferred = web_step(cpu, pc, insn, &next_pc);
++#else
 +        int transferred = web_step(cpu, pc, insn, &next_pc);
++#endif
  #ifndef PSX_NO_DEBUG_TOOLS
          /* Armed iff the window is NON-EMPTY, same as the callret ring: a `lo`
 --- a/src/mdec.c

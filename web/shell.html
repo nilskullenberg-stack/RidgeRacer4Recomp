@@ -333,6 +333,8 @@ main:fullscreen #quick { display:block }
 <label><input type="checkbox" id="showMeter" checked> Show FPS and speed</label>
 <label><input type="checkbox" id="adaptiveAudio"> Slow audio when the queue runs low</label>
 <p>Reduces gaps during slowdowns. Pitch drops until the queue recovers.</p>
+<label><input type="checkbox" id="movieAssist"> Help slow movies keep pace</label>
+<p>During 24-bit playback, the disc player can give the game fewer CPU cycles per second of video. Turn this off if movies skip or stall. Races use normal timing.</p>
 <button id="restoreVideo">Reset graphics and audio</button>
 </details>
 </section>
@@ -444,6 +446,8 @@ var Module = {
       const [w, h, factor, movie] = source;
       const info = (movie ? 'Movie · native' : 'Frame · ' + factor + '×') +
         ' · ' + w + '×' + h + ' → canvas ' + canvas.width + '×' + canvas.height;
+      if (movie && Module['movieStall'])
+        details += '\nMovie assist +' + Module['movieStall'] + ' cycles/instruction';
       details += '\n' + info;
       const output = document.getElementById('sourceInfo');
       if (output.textContent !== info) output.textContent = info;

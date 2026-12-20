@@ -151,6 +151,17 @@ script checks the generated source manifest, BIOS registry and preload, and
 copies the license notices. Keep the noncommercial license terms in mind.
 Never stage the output of a personal game build.
 
+### Slow intro movies
+
+In **Graphics → Advanced**, **Help slow movies keep pace** is on by default
+for the disc player. After two consecutive slow reports with high interpreter
+work during 24-bit playback, it adds up to three wait cycles per guest
+instruction. The expanded meter reports the active adjustment. The CPU
+gets fewer instructions per video tick while devices keep their usual
+clock. This can sacrifice movie frames. Turn it off if a movie stutters,
+stalls or falls out of sync. Returning to 15-bit display restores normal
+timing, as does unchecking the setting during playback.
+
 ### Comparing disc-only builds
 
 Use the same Chromium version and machine, with one test running at a time.
@@ -159,10 +170,18 @@ to check for background load and warm-up effects.
 
 ```sh
 python3 web/test-disc-only.py build/hosted --benchmark movie --scale 2
+python3 web/test-disc-only.py build/hosted --benchmark busy
+python3 web/test-disc-only.py build/hosted --benchmark busy --assist
 python3 web/test-disc-only.py build/hosted --benchmark memory
 python3 web/test-disc-only.py build/hosted --benchmark calls
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
 ```
+
+The busy test keeps the 24-bit display active and writes to RAM in a loop
+so idle detection cannot fast-forward it. Run without assist to compare
+raw throughput at fixed work. With assist, compare instruction counts as
+well as speed. This test also switches the setting off and checks that
+normal timing returns. Neither test decodes actual video.
 
 These tests boot an original test program at the configured game entry PC.
 They call a subroutine on another page, change its return delay slot in

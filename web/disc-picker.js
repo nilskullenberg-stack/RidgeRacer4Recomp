@@ -194,6 +194,7 @@ function showDiscPicker(retry, ready) {
   const color = byId('color');
   const showMeter = byId('showMeter');
   const adaptiveAudio = byId('adaptiveAudio');
+  const movieAssist = byId('movieAssist');
   const scanlines = byId('scanlines');
   // Scale, SDL filter flags, browser-only smoothing. Picture and audio are
   // independent, so switching a rendering preset preserves calibration.
@@ -329,6 +330,7 @@ function showDiscPicker(retry, ready) {
     color.value = ['soft', 'vivid'].includes(value.color) ? value.color : 'standard';
     showMeter.checked = value.showMeter !== false;
     adaptiveAudio.checked = value.adaptiveAudio !== false;
+    movieAssist.checked = value.movieAssist !== false;
     scanlines.checked = value.scanlines === true;
     edge.checked = value.edge === true;
     const bits = Number.isInteger(value.flags) ? value.flags : 1;
@@ -343,6 +345,7 @@ function showDiscPicker(retry, ready) {
       ? 'HD paused. Choose 2× or higher and turn off bilinear filtering.'
       : 'Generate sharper edges locally on visible indexed textures. Longer range can cost speed. Object draw distance stays the same.';
     Module['requestedScale'] = size;
+    Module['movieAssist'] = movieAssist.checked;
     Module['adaptiveAudio'] = adaptiveAudio.checked;
     edge.disabled = filters[0].checked;
     if (edge.disabled) edge.checked = false;
@@ -350,7 +353,7 @@ function showDiscPicker(retry, ready) {
     canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
     const tone = {standard: '', vivid: 'contrast(1.08) saturate(1.2)', soft: 'contrast(.94) saturate(.85)'};
     const values = {scale: size, lod: detail, flags, edge: edge.checked, color: color.value,
-      showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked, scanlines: scanlines.checked};
+      showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked, movieAssist: movieAssist.checked, scanlines: scanlines.checked};
     const picture = [tone[color.value]];
     for (const el of levels) {
       values[el.id] = Number(el.value);
@@ -382,7 +385,7 @@ function showDiscPicker(retry, ready) {
     if (saved.edge === undefined) saved.edge = localStorage.getItem('r4.edge') === '1';
     setVideo(saved);
   } catch { setVideo({}); }
-  for (const control of [lod, scale, color, showMeter, adaptiveAudio, scanlines, edge, ...filters])
+  for (const control of [lod, scale, color, showMeter, adaptiveAudio, movieAssist, scanlines, edge, ...filters])
     control.onchange = () => updateVideo();
   for (const el of levels) el.oninput = () => updateVideo();
   for (const [id, [factor, bits, smooth]] of Object.entries(presets)) {
