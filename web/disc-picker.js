@@ -7,7 +7,30 @@ if (document.currentScript?.src) {
   earlyDisc = showDiscPicker(false, ready);
 }
 
+function clearDisc() {
+  for (const name of FS.readdir('/disc')) {
+    if (name !== '.' && name !== '..') FS.unlink('/disc/' + name);
+  }
+}
+
+// Give MEMFS one exact-size backing store. Bound temporary browser reads
+// without repeatedly growing (and copying) a disc-sized MEMFS file.
+async function readTrack(file, status) {
+  const chunkSize = 8 * 1024 * 1024;
+  if (file.size <= chunkSize) return new Uint8Array(await file.arrayBuffer());
+  const bytes = new Uint8Array(file.size);
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    status.textContent = 'Loading ' + file.name + ' · ' + Math.floor(offset * 100 / file.size) + '%';
+    const part = file.slice(offset, offset + chunkSize);
+    bytes.set(new Uint8Array(await part.arrayBuffer()), offset);
+  }
+  return bytes;
+}
+
 function pickDisc(retry) {
+  // Runtime validation rejected the previous disc. Drop it before waiting
+  // for another selection, even if the user leaves the picker open.
+  if (retry) clearDisc();
   if (!earlyDisc) return showDiscPicker(retry);
   const selection = earlyDisc;
   earlyDisc = null;
@@ -59,6 +82,7 @@ function showDiscPicker(retry, ready) {
         return;
       }
       input.disabled = true;
+      let writing = false;
       try {
         if (cues[0].size > 1024 * 1024) throw new Error('The CUE is too large. Select the small text file.');
         const cue = await cues[0].text();
@@ -93,12 +117,11 @@ function showDiscPicker(retry, ready) {
           await ready;
         }
         FS.mkdirTree('/disc');
-        for (const name of FS.readdir('/disc')) {
-          if (name !== '.' && name !== '..') FS.unlink('/disc/' + name);
-        }
+        clearDisc();
+        writing = true;
         for (const file of files) {
           status.textContent = 'Loading ' + file.name;
-          const bytes = new Uint8Array(await file.arrayBuffer());
+          const bytes = await readTrack(file, status);
           FS.writeFile('/disc/' + (names.get(file.name.toLowerCase()) || file.name), bytes, {canOwn: true});
         }
         garage.ondragover = garage.ondragleave = garage.ondrop = null;
@@ -108,6 +131,7 @@ function showDiscPicker(retry, ready) {
         if (!document.getElementById('panel').open) Module.canvas.focus();
         resolve('/disc/' + cues[0].name);
       } catch (error) {
+        if (writing) clearDisc();
         status.textContent = error.message || 'Unable to read the files. Please try again.';
         input.disabled = false;
       }
@@ -322,9 +346,39 @@ function showDiscPicker(retry, ready) {
     packStatus.textContent = 'Custom pack removed.';
   };
   let runningScale, revision, previewTimer;
+  // Keep the saved ceiling separate from the transient renderer scale.
+  const autoScale = byId('autoScale');
+  let ceiling, dynamic, low = 0, high = 0, settle = 0;
+  if (autoScale) {
+    byId('adaptiveBox').hidden = false;
+    autoScale.onchange = () => updateVideo();
+    Module['tuneResolution'] = (speed, work, draw, skipped, source) => {
+      if (!dynamic || !runningScale || runningScale !== Module['requestedScale'] ||
+          document.hidden || panel.open || !source || source[3] ||
+          source[2] !== runningScale || !Number.isFinite(work + draw)) {
+        low = high = 0;
+        return;
+      }
+      if (settle > 0) { --settle; return; }
+      // One sample per second. Avoid reallocating for brief stalls, and
+      // require enough headroom for the larger pixel count before upgrading.
+      const cost = work + draw;
+      low = speed < .94 && cost > 15 ? low + 1 : 0;
+      high = !skipped && speed >= .99 &&
+        cost * ((runningScale + 1) / runningScale) ** 2 < 15 ? high + 1 : 0;
+      const next = low >= 3 ? Math.max(2, runningScale - 1) :
+        high >= 8 ? Math.min(ceiling, runningScale + 1) : runningScale;
+      if (next !== runningScale) {
+        low = high = 0;
+        settle = 5;
+        Module['requestedScale'] = next;
+      }
+    };
+  }
   Module['liveVideo'] = true;
   function setVideo(value) {
     lod.value = [1,2,3].includes(value.lod) ? String(value.lod) : "0";
+    if (autoScale) autoScale.checked = value.autoScale === true;
     scale.value = [2, 3, 4].includes(value.scale) ? String(value.scale) : '1';
     for (const el of levels) el.value = Number.isFinite(value[el.id]) ? value[el.id] : 100;
     color.value = ['soft', 'vivid'].includes(value.color) ? value.color : 'standard';
@@ -344,7 +398,17 @@ function showDiscPicker(retry, ready) {
     byId('detailNote').textContent = detail && (size === 1 || filters[1].checked)
       ? 'HD paused. Choose 2× or higher and turn off bilinear filtering.'
       : 'Generate sharper edges locally on visible indexed textures. Longer range can cost speed. Object draw distance stays the same.';
-    Module['requestedScale'] = size;
+    const enabled = size > 2 && !!autoScale?.checked;
+    if (ceiling !== size || enabled !== dynamic || failed) {
+      ceiling = size;
+      dynamic = enabled;
+      low = high = settle = 0;
+      Module['requestedScale'] = size;
+    }
+    if (autoScale) {
+      autoScale.disabled = size < 3;
+      byId('autoStatus').textContent = dynamic ? '2× – ' + size + '×' : 'Fixed';
+    }
     Module['movieAssist'] = movieAssist.checked;
     Module['adaptiveAudio'] = adaptiveAudio.checked;
     edge.disabled = filters[0].checked;
@@ -352,7 +416,7 @@ function showDiscPicker(retry, ready) {
     canvas.classList.toggle('edge', edge.checked);
     canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
     const tone = {standard: '', vivid: 'contrast(1.08) saturate(1.2)', soft: 'contrast(.94) saturate(.85)'};
-    const values = {scale: size, lod: detail, flags, edge: edge.checked, color: color.value,
+    const values = {scale: size, autoScale: !!autoScale?.checked, lod: detail, flags, edge: edge.checked, color: color.value,
       showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked, movieAssist: movieAssist.checked, scanlines: scanlines.checked};
     const picture = [tone[color.value]];
     for (const el of levels) {
@@ -369,7 +433,7 @@ function showDiscPicker(retry, ready) {
     for (const [id, [factor, bits, smooth]] of Object.entries(presets)) {
       byId(id).setAttribute('aria-pressed', size === factor && flags === bits && smooth === edge.checked);
     }
-    const pending = runningScale && runningScale !== size;
+    const pending = runningScale && runningScale !== Module['requestedScale'];
     byId('compare').disabled = !runningScale || !!pending || size === 1;
     byId('cost').textContent = size === 1 ? 'Original 3D resolution' : size * size + '× as many 3D pixels';
     let note = failed ? 'Could not allocate the selected resolution. Using ' + size + '×.'
@@ -401,7 +465,8 @@ function showDiscPicker(retry, ready) {
   Module['activeVideo'] = (build, actualScale) => {
     revision = build;
     runningScale = actualScale;
-    const failed = actualScale !== Number(scale.value);
+    const failed = actualScale !== Module['requestedScale'];
+    if (failed && autoScale) autoScale.checked = false;
     if (failed) scale.value = String(actualScale);
     updateVideo(failed);
   };
@@ -450,11 +515,11 @@ function showDiscPicker(retry, ready) {
   byId('controls').onclick = byId('keyTab').onclick = () => showPage('key');
   byId('graphics').onclick = byId('videoTab').onclick = () => showPage('video');
 
-  // Keep only timestamps in the menu. Fetch a snapshot on demand, and commit
-  // its bytes and timestamp together so a failed overwrite retains the old save.
+  // Fetch large snapshots on demand. Commit the small preview,
+  // bytes and timestamp together so a failed overwrite retains the old save.
   const result = byId('result');
   const paths = [];
-  const dates = [];
+  const dates = [], previews = [];
   let database, busy, command = 0, canLoad = false;
   function drawSlots() {
     const list = byId('slots');
@@ -463,6 +528,14 @@ function showDiscPicker(retry, ready) {
       const row = document.createElement('div');
       row.className = 'row';
       const label = document.createElement('span');
+      if (previews[i]) {
+        const img = new Image();
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.alt = '';
+        img.src = previews[i];
+        row.append(img);
+      }
       label.textContent = 'Slot ' + (i + 1);
       const date = document.createElement('small');
       date.textContent = dates[i] ? new Date(dates[i]).toLocaleString() : 'Empty';
@@ -529,11 +602,42 @@ function showDiscPicker(retry, ready) {
           paths.forEach((path, i) => {
             const read = tx.objectStore('dates').get(path);
             read.onsuccess = () => { dates[i] = read.result; };
+            const preview = tx.objectStore('dates').get('preview:' + path);
+            preview.onsuccess = () => {
+              const saved = preview.result;
+              if (saved && saved.date === dates[i] && saved.src?.startsWith('data:image/jpeg;base64,'))
+                previews[i] = saved.src;
+            };
           });
           tx.onabort = unavailable;
           tx.oncomplete = () => finishState('Choose a slot. The game continues while this menu is open.');
         };
       } catch { unavailable(); }
+    },
+    // Sample the last complete software frame only on save. A thumbnail
+    // failure must never prevent the runtime from storing the snapshot.
+    thumbnail(pixels, base, width, height) {
+      if (!busy || busy.load || !width || !height || base + width * height > pixels.length) return;
+      try {
+        const frame = document.createElement('canvas');
+        frame.width = 128;
+        frame.height = 96;
+        const ctx = frame.getContext('2d');
+        const image = ctx.createImageData(128, 96);
+        let k = 0;
+        for (let y = 0; y < 96; y++) {
+          const row = base + Math.floor(y * height / 96) * width;
+          for (let x = 0; x < 128; x++) {
+            const argb = pixels[row + Math.floor(x * width / 128)];
+            image.data[k++] = (argb >> 16) & 255;
+            image.data[k++] = (argb >> 8) & 255;
+            image.data[k++] = argb & 255;
+            image.data[k++] = 255;
+          }
+        }
+        ctx.putImageData(image, 0, 0);
+        busy.preview = frame.toDataURL('image/jpeg', .75);
+      } catch {}
     },
     take() {
       const next = command;
@@ -542,12 +646,15 @@ function showDiscPicker(retry, ready) {
     },
     complete(load, i, ok) {
       if (!busy || busy.i !== i || busy.load !== !!load) return;
+      if (!ok || load) releaseSnapshot(i);
       if (!ok) return finishState(load ? 'Load failed. Check game and build compatibility.' : 'Save failed.');
       if (load) {
-        releaseSnapshot(i);
         return finishState('Loaded slot ' + (i + 1) + '.');
       }
-      const failed = () => finishState('Could not store the save. Check available browser storage.');
+      const failed = () => {
+        releaseSnapshot(i);
+        finishState('Could not store the save. Check available browser storage.');
+      };
       try {
         const bytes = FS.readFile(paths[i]);
         const now = Date.now();
@@ -556,10 +663,14 @@ function showDiscPicker(retry, ready) {
         tx.oncomplete = () => {
           releaseSnapshot(i);
           dates[i] = now;
+          previews[i] = busy.preview;
           finishState('Saved slot ' + (i + 1) + ' on this device.');
         };
         tx.objectStore('data').put(bytes, paths[i]);
         tx.objectStore('dates').put(now, paths[i]);
+        const key = 'preview:' + paths[i];
+        if (busy.preview) tx.objectStore('dates').put({date: now, src: busy.preview}, key);
+        else tx.objectStore('dates').delete(key);
       } catch { failed(); }
     }
   };
@@ -601,28 +712,31 @@ function showDiscPicker(retry, ready) {
     BracketLeft:0, BracketRight:3};
   const keyBits = [4,6,7,5,14,15,10,11,3,0,13,12,8,9,1,2];
   const standardBits = [14,13,15,12,10,11,8,9,0,3,1,2,4,6,7,5];
-  let secondHeld = 0;
+  const actionMasks = new Map(actions.map((action, i) => [action, 1 << keyBits[i]]));
+  let firstHeld = 0, secondHeld = 0;
   function digital(pad) {
     if (!pad) return 0;
     let mask = 0;
     for (let i = 0; i < standardBits.length; i++) {
       if (pad.buttons[i]?.pressed) mask |= 1 << standardBits[i];
     }
-    const [x, y] = pad.axes;
+    const x = pad.axes[0], y = pad.axes[1];
     if (!(mask & 0xa0)) mask |= x < -.5 ? 128 : x > .5 ? 32 : 0;
     if (!(mask & 0x50)) mask |= y < -.5 ? 16 : y > .5 ? 64 : 0;
     return mask;
   }
+  const noPads = [];
   function scanPads() {
     let pads;
     try { pads = navigator.getGamepads?.(); } catch {}
-    if (!pads) return [];
+    if (!pads) return noPads;
     // Keep the other player's port stable when a controller disconnects.
     for (let i = 0; i < 2; ++i) {
       const pad = pads[portIds[i]];
       if (!pad?.connected || pad.mapping !== 'standard') portIds[i] = null;
     }
-    for (const pad of pads) {
+    for (let i = 0; i < pads.length && (portIds[0] === null || portIds[1] === null); ++i) {
+      const pad = pads[i];
       if (!pad?.connected || pad.mapping !== 'standard' || portIds.includes(pad.index)) continue;
       const free = portIds.indexOf(null);
       if (free >= 0) portIds[free] = pad.index;
@@ -659,7 +773,7 @@ function showDiscPicker(retry, ready) {
       const mode = players.value;
       let one = 0, two = 0;
       if (!panel.open && !document.hidden && document.hasFocus()) {
-        for (const action of counts.keys()) if (counts.get(action)) one |= 1 << keyBits[actions.indexOf(action)];
+        one = firstHeld;
         if (mode === 'keys') two = secondHeld;
         else {
           const pads = scanPads();
@@ -677,7 +791,7 @@ function showDiscPicker(retry, ready) {
     };
   }
   function release() {
-    secondHeld = 0;
+    firstHeld = secondHeld = 0;
     for (const action of new Set(held.values())) send('keyup', action);
     held.clear();
     counts.clear();
@@ -713,13 +827,15 @@ function showDiscPicker(retry, ready) {
       if (down && !repeat) fullscreen();
       return;
     }
-    if (!held.has(code) && (byId('pickArea').classList.contains('picker') ||
+    // A modifier pressed after a P2 key must not swallow its release.
+    const secondBit = players?.value === 'keys' && Object.hasOwn(secondKeys, code)
+      ? 1 << secondKeys[code] : 0;
+    if (!held.has(code) && !(secondHeld & secondBit) && (byId('pickArea').classList.contains('picker') ||
         event.target.closest?.('button,input') || event.ctrlKey || event.metaKey || event.altKey)) return;
-    if (players?.value === 'keys' && Object.hasOwn(secondKeys, code)) {
+    if (secondBit) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      const bit = 1 << secondKeys[code];
-      secondHeld = down ? secondHeld | bit : secondHeld & ~bit;
+      if (!repeat) secondHeld = down ? secondHeld | secondBit : secondHeld & ~secondBit;
       return;
     }
     const action = slots[keys.indexOf(code)];
@@ -733,7 +849,11 @@ function showDiscPicker(retry, ready) {
     // Multiple physical keys can hold the same virtual button.
     const count = (counts.get(action) || 0) + (down ? 1 : -1);
     counts.set(action, count);
-    if (count === (down ? 1 : 0)) send(type, action);
+    if (count === (down ? 1 : 0)) {
+      const bit = actionMasks.get(action);
+      firstHeld = down ? firstHeld | bit : firstHeld & ~bit;
+      send(type, action);
+    }
   }
   window.addEventListener('keydown', handle, true);
   window.addEventListener('keyup', handle, true);

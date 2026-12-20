@@ -105,6 +105,10 @@ dialog.comparing::backdrop { background:transparent }
 .row,#videoPage label { padding:10px 0; border-bottom:1px solid #ffffff12 }
 .row span { flex:1 }
 .row button { width:25%; padding:7px 2px; overflow-wrap:anywhere }
+#autoStatus { margin-left:auto; color:var(--gold); font:700 12px monospace }
+#adaptiveBox p { margin:5px 0 14px; font-size:13px }
+#slots img { width:72px; aspect-ratio:4/3; object-fit:cover; border-radius:3px }
+@media(max-width:500px) { #slots img { width:44px } }
 #slots small { display:block; font-size:12px }
 #slots .row:has(button:not(:disabled) + button:not(:disabled)) span { color:var(--gold) }
 #players {width:100%;padding:12px;background:#222;color:white;border:1px solid #666;border-radius:5px}
@@ -140,7 +144,7 @@ h3 { margin:25px 0 6px; color:var(--gold) }
 #meter,#quick { position:absolute; top:12px; z-index:1; background:#101116e8;
   border:1px solid #ffffff30; padding:6px 10px }
 #meter { right:12px; max-width:calc(100% - 24px); font:600 12px/1.65 monospace; white-space:pre-line;
-  text-align:right; color:var(--gold); font-variant-numeric:tabular-nums }
+  text-align:right; color:var(--gold); font-variant-numeric:tabular-nums; max-height:calc(100% - 24px); overflow:auto }
 #quick { left:12px; display:none }
 main:fullscreen #quick { display:block }
 #panel h2 { font-weight:900; font-style:italic; text-transform:uppercase }
@@ -220,7 +224,7 @@ main:fullscreen #quick { display:block }
   </symbol>
 </svg>
 <header>
-<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player</span></div>
+<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player · 3.0</span></div>
 <nav aria-label="Player">
 <button id="capture" aria-label="Capture" hidden title="Save a race frame as launcher artwork"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>Capture</button>
 <button id="states" title="F2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6"/></svg>Save states</button>
@@ -276,7 +280,7 @@ main:fullscreen #quick { display:block }
 <div id="photoStatus" role="status"></div>
 <button id="quick" title="Menu (F2)">Menu</button>
 
-<button id="meter" hidden aria-expanded="false" title="Toggle audio and speed details"></button></main>
+<button id="meter" hidden aria-expanded="false" title="Click for audio and frame timing. 95% of frames finished within the p95 time."></button></main>
 <dialog id="panel" aria-labelledby="title">
 <nav><button id="stateTab">Save states</button><button id="keyTab">Controls</button><button id="videoTab">Graphics</button><button id="done">Done</button></nav>
 <h2 id="title">Controls</h2>
@@ -299,6 +303,10 @@ main:fullscreen #quick { display:block }
 <div><div id="videoNote" role="status"></div>
 <div class="v2" id="sourceInfo">Start a race to compare 3D detail.</div></div>
 <button class="v2" id="compare" disabled>Compare 1×</button>
+</div>
+<div id="adaptiveBox" hidden>
+<label><input id="autoScale" type="checkbox"> Adaptive resolution <small id="autoStatus"></small></label>
+<p>Let Ultra and Maximum step down to 2× during sustained slowdowns. The selected preset sets the ceiling. Movies keep their original detail.</p>
 </div>
 <details id="advancedVideo">
 <summary>Advanced</summary>
@@ -390,12 +398,14 @@ var Module = {
   let summary = '', sample;
   // Keep the latest sample so opening the meter never waits for another tick.
   function formatDetails({fill, missing, dropped, gap, work, draw, wait, skipped,
-                          interpreted, decode, scale, idle, info, stall}) {
+                          interpreted, decode, scale, idle, info, stall, p95, rate}) {
     let details = fill < 0 ? '\nAudio stats unavailable' :
       '\nAudio queue ' + Math.round(fill) + ' ms' +
       '\nUnderrun ' + missing.toFixed(1) + ' ms' +
       '\nDropped ' + dropped.toFixed(1) + ' ms' +
       '\nMax callback gap ' + Math.round(gap) + ' ms';
+    if (rate > 0) details += '\nAudio rate ' + Math.round(rate * 100) + '%';
+    if (p95 > 0) details += '\nFrame time p95 ' + p95.toFixed(1) + ' ms';
     if (Number.isFinite(draw)) {
       details += '\nWork ' + work.toFixed(1) + ' · Draw ' + draw.toFixed(1) +
                  ' · Wait ' + wait.toFixed(1) + ' ms' +
@@ -459,12 +469,14 @@ var Module = {
       const output = document.getElementById('sourceInfo');
       if (output.textContent !== info) output.textContent = info;
     }
+    Module['tuneResolution']?.(speed, work, draw, skipped, source);
     const visible = document.getElementById('showMeter').checked;
     if (meter.hidden === visible) meter.hidden = !visible;
     if (visible) {
       summary = fps.toFixed(1) + ' FPS · ' + Math.round(speed * 100) + '% speed';
       sample = {fill, missing, dropped, gap, work, draw, wait, skipped, interpreted,
-                decode, scale, idle, info, stall: source?.[3] && Module['movieStall']};
+                decode, scale, idle, info, p95: Module['frameP95'], rate: Module['audioRate'],
+                stall: source?.[3] && Module['movieStall']};
       updateMeter();
     } else if (meter.textContent) {
       meter.textContent = '';

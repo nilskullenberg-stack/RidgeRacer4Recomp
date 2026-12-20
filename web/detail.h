@@ -29,18 +29,55 @@ static inline uint16_t web_corner(uint16_t center, uint16_t a, uint16_t b) {
     return a == b && a && !((a ^ center) & 0x8000) ? a : center;
 }
 
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+
+// Each row of output interleaves the left and right corners of eight texels.
+static inline void web_corner_row(uint16_t *out, v128_t c, v128_t l, v128_t r,
+                                  v128_t neighbor, v128_t eligible) {
+    // Signed XOR is nonnegative exactly when the two mask bits agree.
+    v128_t valid = eligible & wasm_i16x8_ne(neighbor, wasm_i16x8_splat(0))
+                  & wasm_i16x8_ge(c ^ neighbor, wasm_i16x8_splat(0));
+    v128_t a = wasm_v128_bitselect(neighbor, c, valid & wasm_i16x8_eq(l, neighbor));
+    v128_t b = wasm_v128_bitselect(neighbor, c, valid & wasm_i16x8_eq(r, neighbor));
+    wasm_v128_store(out, wasm_i16x8_shuffle(a,b,0,8,1,9,2,10,3,11));
+    wasm_v128_store(out+8, wasm_i16x8_shuffle(a,b,4,12,5,13,6,14,7,15));
+}
+#endif
+
 static void web_expand(WebPage *slot, const uint16_t *src) {
-    for (int i = 0; i < 65536; ++i) {
-        uint16_t *p = slot->hd + (i >> 8)*1024 + (i & 255)*2;
-        uint16_t c = src[i];
-        p[0] = p[1] = p[512] = p[513] = c;
-        if (!c || !(i & 255) || (i & 255)==255 || i<256 || i>=65280) continue;
-        uint16_t l=src[i-1], r=src[i+1], u=src[i-256], d=src[i+256];
-        if (l == r || u == d) continue;
-        p[0] = web_corner(c,l,u);
-        p[1] = web_corner(c,r,u);
-        p[512] = web_corner(c,l,d);
-        p[513] = web_corner(c,r,d);
+    for (int y = 0; y < 256; ++y) {
+        const uint16_t *row = src + y*256;
+        uint16_t *out = slot->hd + y*1024;
+        int x = 0;
+#ifdef __wasm_simd128__
+        if (y && y < 255) {
+            out[0] = out[1] = out[512] = out[513] = row[0];
+            // Leave both border columns unchanged and keep all neighbor
+            // loads on the current row or one of its two adjacent rows.
+            for (x = 1; x+8 < 256; x += 8) {
+                v128_t c = wasm_v128_load(row+x);
+                v128_t l = wasm_v128_load(row+x-1), r = wasm_v128_load(row+x+1);
+                v128_t u = wasm_v128_load(row+x-256), d = wasm_v128_load(row+x+256);
+                v128_t eligible = wasm_i16x8_ne(c, wasm_i16x8_splat(0))
+                                 & wasm_i16x8_ne(l,r) & wasm_i16x8_ne(u,d);
+                web_corner_row(out+2*x, c,l,r,u,eligible);
+                web_corner_row(out+2*x+512, c,l,r,d,eligible);
+            }
+        }
+#endif
+        for (; x < 256; ++x) {
+            uint16_t *p = out + 2*x;
+            uint16_t c = row[x];
+            p[0] = p[1] = p[512] = p[513] = c;
+            if (!c || !x || x == 255 || !y || y == 255) continue;
+            uint16_t l=row[x-1], r=row[x+1], u=row[x-256], d=row[x+256];
+            if (l == r || u == d) continue;
+            p[0] = web_corner(c,l,u);
+            p[1] = web_corner(c,r,u);
+            p[512] = web_corner(c,l,d);
+            p[513] = web_corner(c,r,d);
+        }
     }
 }
 

@@ -11,8 +11,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 for name in pinned web; do
     src=psxrecomp/runtime/src
-    if [[ $name == web ]]; then src=$patched; fi
-    emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -sALLOW_MEMORY_GROWTH=1 \
+    flags=()
+    if [[ $name == web ]]; then src=$patched; flags+=(-DTEST_WEB_DETAIL); fi
+    emcc "${flags[@]}" -O3 -msimd128 -mbulk-memory -sASYNCIFY -sALLOW_MEMORY_GROWTH=1 \
         -DPSX_ENABLE_BLOCK_CYCLES=1 -DPSX_NO_DEBUG_TOOLS=1 \
         -Ipsxrecomp/runtime/include -I"$src" -Ipsxrecomp/runtime/src \
         web/test-hires.c -o "$tmp/$name.js"

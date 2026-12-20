@@ -281,6 +281,27 @@ def check_panel(page):
     assert "Movie · native" in page.inner_text("#sourceInfo")
     assert page.locator("#scanlines").is_hidden()
     page.click("#advancedVideo > summary")
+    page.check("#autoScale")
+    page.keyboard.press("Escape")
+    page.evaluate("""() => {
+        const sample = () => Module.reportFrame(45,.75,80,0,0,42,18,3,1,0);
+        for (let i=0; i<5; i++) sample();
+        if (Module.requestedScale !== 4) throw Error('movie changed resolution');
+        Module.sourceSize = [1280,960,4,0];
+        sample(); sample();
+        if (Module.requestedScale !== 4) throw Error('brief spike changed resolution');
+        sample();
+        if (Module.requestedScale !== 3) throw Error('no downshift');
+        Module.activeVideo('test', 3);
+        if (document.getElementById('scale').value !== '4') throw Error('lost ceiling');
+        Module.sourceSize = [960,720,3,0];
+        for (let i=0; i<13; i++) Module.reportFrame(60,1,120,0,0,43,6,1,9,0);
+        if (Module.requestedScale !== 4) throw Error('no recovery');
+        Module.activeVideo('test', 4);
+    }""")
+    page.click("#graphics")
+    if not page.evaluate("document.getElementById('advancedVideo').open"):
+        page.click("#advancedVideo > summary")
     page.check("#scanlines")
     page.locator("#contrast").fill("110")
     page.locator("#saturation").fill("80")
@@ -295,11 +316,14 @@ def check_panel(page):
     assert page.evaluate("Module.videoScale()") == 1
     assert page.evaluate("Module.videoFlags") == 1
     page.evaluate("() => Promise.all([Module.nextTask(), Module.nextTask()])")
+    page.evaluate("Module.audioRate = .8; Module.frameP95 = 21.3")
     page.evaluate("Module.reportFrame(29.97, 1, 125, 2.5, 0, 46)")
     meter = page.locator("#meter")
     assert meter.inner_text() == "30.0 FPS · 100% speed"
     meter.click()
     assert "Underrun 2.5 ms" in meter.inner_text()
+    assert "Audio rate 80%" in meter.inner_text()
+    assert "Frame time p95 21.3 ms" in meter.inner_text()
     # The observed slow menu spent almost all its time outside presentation.
     menu = "Module.reportFrame(24.3, .62, 0, 378.7, 0, 62, 25.1, 1, 1, 0, 246, 0, 1, 2345)"
     assert all(page.evaluate(menu) == 0 for _ in range(5))
@@ -328,6 +352,7 @@ def check_panel(page):
     save.click()
     assert page.evaluate("Module.states.take()") == 1
     assert page.evaluate("Module.states.take()") == 0
+    page.evaluate("Module.states.thumbnail(new Uint32Array([0xff00ff00]), 0, 1, 1)")
     page.evaluate("Module.states.complete(0, 0, 1)")
     page.wait_for_function("document.querySelector('#result').textContent.startsWith('Saved')")
 
@@ -339,6 +364,7 @@ def check_panel(page):
     assert "failed" in page.locator("#result").inner_text()
     page.reload()
     start_runtime(page)
+    assert row.locator("img").get_attribute("src").startswith("data:image/jpeg;base64,")
     load.click()
     page.wait_for_function("!!window.loaded")
     assert page.evaluate("window.loaded") == ["/openbios/slot0", 1, 2, 3]
