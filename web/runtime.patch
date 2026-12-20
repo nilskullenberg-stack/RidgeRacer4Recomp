@@ -1247,7 +1247,7 @@
 +#endif
      if (pc_entry) pc_entry->hits++;
      {
-@@ -3005,5 +3036,24 @@
+@@ -3005,5 +3036,34 @@
  #endif
          cosim_exec_one_begin();
 -        int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
@@ -1260,11 +1260,21 @@
 +            (pc & 0x1fffffffu) < 0x00800000u && !pgxp_enabled() &&
 +            !g_ls_replay_active && !g_precise_mode) {
 +            if (web_movie_stall) psx_advance_cycles(web_movie_stall);
++            // Keep cache misses and device service on the shared paths.
 +            psx_icache_fetch_interp(cpu, pc);
-+            interp_cyc_step(cpu, web_dep_mask(pc, insn));
++            if (!g_event_step_conservative && psx_cycle_count + 1 < psx_next_service_cycle &&
++                web_try_charge(cpu)) {
++                unsigned rs = rs_field(insn), rt = rt_field(insn);
++                if (rs) cpu->read_absorb[rs] = 0;
++                if (rt) cpu->read_absorb[rt] = 0;
++                psx_cyc_lds(cpu);
++            } else interp_cyc_step(cpu, web_dep_mask(pc, insn));
 +            int equal = cpu->gpr[rs_field(insn)] == cpu->gpr[rt_field(insn)];
 +            int taken = equal ^ (op_field(insn) & 1u);
-+            exec_delay_slot(cpu, pc + 4);
++            // Only a non-transferring ALU instruction can succeed here.
++            if (!web_movie_stall && web_try_alu(cpu, pc + 4, fetch_word((pc + 4) & 0x1fffffffu)))
++                ++g_dirty_ram_insns_run;
++            else exec_delay_slot(cpu, pc + 4);
 +            cpu->pc = taken ? pc + 4u + ((uint32_t)simm16_field(insn) << 2) : pc + 8u;
 +            transferred = 1;
 +        } else transferred = web_step(cpu, pc, insn, &next_pc);

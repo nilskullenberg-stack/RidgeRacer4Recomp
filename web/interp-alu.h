@@ -2,7 +2,27 @@
  * ALU operations with a cache hit and no device deadline do not need the
  * large, suspendable decoder. Reject before mutating any state. */
 #include "pgxp.h"
-static inline __attribute__((always_inline)) int web_try_alu(
+static inline int web_try_charge(CPUState *cpu) {
+    // A preceding RAM load can leave a cycle batch pending. As in
+    // interp_cyc_step, absorbed instructions leave that batch untouched.
+    // For an actual charge, publish the batch only if service is not due.
+    uint8_t *credit = &cpu->read_absorb[cpu->read_absorb_which];
+    if (!*credit && g_psx_cyc_batch) {
+        uint64_t next = psx_cycle_count + 1;
+        if (next > g_psx_cycle_fast_limit) {
+            if (g_psx_cyc_batch == UINT32_MAX ||
+                g_psx_cyc_batch >= psx_next_service_cycle - next) return 0;
+            psx_cycle_count += g_psx_cyc_batch;
+            g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+        }
+    }
+    if (*credit) --*credit;
+    else ++psx_cycle_count;
+    return 1;
+}
+
+// Keep this leaf outside the large Asyncify-instrumented dispatch loop.
+static __attribute__((noinline)) int web_try_alu(
         CPUState *cpu, uint32_t pc, uint32_t insn) {
     unsigned op = op_field(insn);
     if (op && op != 9 && (op < 12 || op > 14)) return 0;
@@ -14,6 +34,9 @@ static inline __attribute__((always_inline)) int web_try_alu(
         case 0: value = b << shamt_field(insn); rs = 0; break;
         case 2: value = b >> shamt_field(insn); rs = 0; break;
         case 3: value = (uint32_t)((int32_t)b >> shamt_field(insn)); rs = 0; break;
+        case 4: value = b << (a & 31); break;
+        case 6: value = b >> (a & 31); break;
+        case 7: value = (uint32_t)((int32_t)b >> (a & 31)); break;
         case 0x21: value = a + b; break;
         case 0x24: value = a & b; break;
         case 0x25: value = a | b; break;
@@ -38,17 +61,13 @@ static inline __attribute__((always_inline)) int web_try_alu(
         g_precise_mode || (pc & 0x1fffffffu) < DIRTY_RAM_KERNEL_WINDOW_END ||
         g_psx_icache_active < 0 ||
         (g_psx_icache_active && g_psx_icache_tv[(pc & 0xffcu) >> 2] != pc) ||
-        // Match psx_advance_cycles. A pending batch must flush first, and
-        // equality means service is due on this very instruction.
-        g_psx_cyc_batch || psx_cycle_count + 1 >= psx_next_service_cycle ||
+        psx_cycle_count + 1 >= psx_next_service_cycle ||
         pgxp_enabled() || psx_ws_backdrop_preload()) return 0;
 
+    if (!web_try_charge(cpu)) return 0;
     exec_pc_table_record(pc);
     /* Same order as interp_cyc_step. The fixed register roles replace
      * a variable bit-mask walk. Never clear the credit in slot zero. */
-    uint8_t *credit = &cpu->read_absorb[cpu->read_absorb_which];
-    if (*credit) --*credit;
-    else ++psx_cycle_count;
     if (rs) cpu->read_absorb[rs] = 0;
     if (rt) cpu->read_absorb[rt] = 0;
     if (!op && rd) cpu->read_absorb[rd] = 0;
