@@ -240,6 +240,25 @@ def check(root, folder, workload=None, scale=1, assist=False):
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
             print(json.dumps(dict(workload=workload, scale=scale, canvas=surface,
                                   medians=medians, samples=samples)), flush=True)
+        if not workload:
+            # Save a real Wasm frame. This synthetic program fills the screen
+            # green so an empty, stale or channel-swapped preview is detectable.
+            page.click('#states')
+            row = page.locator('#slots .row').first
+            row.get_by_text('Save', exact=True).click()
+            image = row.locator('img')
+            image.wait_for()
+            pixel = image.evaluate('''async image => {
+                await image.decode();
+                const ctx = document.createElement('canvas').getContext('2d');
+                ctx.drawImage(image, 0, 0);
+                return Array.from(ctx.getImageData(64,48,1,1).data);
+            }''')
+            assert pixel[1] > 220 and max(pixel[0], pixel[2]) < 25, pixel
+            load = row.get_by_text('Load', exact=True)
+            if load.is_enabled():
+                load.click()
+                page.wait_for_function("document.getElementById('result').textContent.startsWith('Loaded')")
         assert set(requests) == {('GET', name) for name in assets}, requests
         browser.close()
 

@@ -160,6 +160,11 @@ def check_pads(page):
     page.keyboard.down('z')
     page.keyboard.down('l')
     assert read() == [0xbfff, 0xffdf]
+    page.keyboard.down('Control')
+    page.keyboard.up('l')
+    page.keyboard.up('Control')
+    assert read() == [0xbfff, 0xffff]
+    page.keyboard.down('l')
     page.evaluate("window.dispatchEvent(new Event('blur'))")
     assert read() == [65535, 65535]
     page.keyboard.up('z')

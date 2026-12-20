@@ -1,8 +1,27 @@
 # Play locally
 
-Web 2.0 supports the US single-track disc (SLUS-00797). Use desktop Chrome
+Web 3.0 supports the US single-track disc (SLUS-00797). Use desktop Chrome
 or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
 Use a fresh checkout so existing generated code and saves stay intact.
+
+## Web 3.0
+
+- For 3× and 4×, **Graphics → Adaptive resolution** treats your selected
+  scale as a ceiling. After three slow reports it steps down one level, to
+  a minimum of 2×. A five-report cooldown and eight consecutive reports
+  with enough headroom guard against repeated resizing. It pauses adjustment
+  in menus opened with F2, during comparisons and during 24-bit movies.
+  The lower scale is temporary. Disable the checkbox for a fixed scale.
+- Expand the meter to see **Frame time p95**. It covers the 95th percentile
+  of wall-clock intervals between simulated frames in the last reporting
+  window (up to 128 intervals), including pacing. **Audio rate** is the
+  adaptive playback multiplier at the most recent callback. At 100% there
+  is no adaptive pitch reduction. A zero underrun count alone does not
+  establish full-speed playback.
+- New saves include a small preview of the last displayed software frame
+  when available. Older slots can still be listed without an image.
+- The player reads large tracks in 8 MiB slices and releases unsuccessful
+  loads. Keep enough memory free for a complete copy of the disc in the tab.
 
 ## MacBooks · no Terminal or installation
 
@@ -297,7 +316,7 @@ It starts collapsed each time you reopen the menu. Presets keep your picture
 adjustments, audio and FPS preferences. Choosing a non-HD preset turns off
 texture enhancement and keeps any loaded artwork available for later.
 
-Settings persist on this origin. Web 2.0 changes the scale at a frame
+Settings persist on this origin. The player changes the scale at a frame
 boundary and preserves the current game. **Compare 1×** shows two seconds
 of the original framebuffer followed by two seconds at your selected scale.
 Try it during a race and watch the sloping edges of the car and road. The
