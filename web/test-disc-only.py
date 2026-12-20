@@ -30,6 +30,9 @@ def write_test_disc(folder, workload=None):
         sub = base + 2048
         jal = 0x0c000000 | ((sub >> 2) & 0x03ffffff)
         code.extend([
+            # JR must sample ra before the slot overwrites it. Trap if
+            # the slot was skipped, or if execution returns to the wrong PC.
+            jal + 2, 0, 0x17e0ffff, 0,
             0x24020000, jal, 0x24420001,       # v0 = 0, call with v0 += 1
             0x3c0a8008, 0x3c092442, 0x35290002,
             0xad49e004,                        # overwrite sub + 4 with addiu v0,v0,2
@@ -102,7 +105,9 @@ def write_test_disc(folder, workload=None):
         struct.pack_into('<I', exe, offset, value)
     struct.pack_into(f'<{len(code)}I', exe, 2048 + entry - base, *code)
     if workload:
-        struct.pack_into('<II', exe, 2048 + sub - base, 0x03e00008, 0x24420001)  # jr ra, v0 += 1
+        struct.pack_into('<IIII', exe, 2048 + sub - base,
+                         0x03e00008, 0x24420001,  # jr ra, v0 += 1
+                         0x03e00008, 0x241f0000)  # jr ra, ra = 0
     iso = pycdlib.PyCdlib()
     iso.new(interchange_level=1, vol_ident='DISC_TEST', sys_ident='PLAYSTATION')
     cnf = b'BOOT = cdrom:\\SLUS_007.97;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFFF0\r\n'
