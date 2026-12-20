@@ -51,7 +51,7 @@ def write_test_disc(folder, workload=None):
 
     # In 24-bit movie mode the 320-pixel scanout occupies 480 VRAM words.
     # Fill with 0x7fff words. Each RGB channel then reads either 127 or 255.
-    movie = workload == 'movie'
+    movie = workload in ('movie', 'busy')
     for value in (0, 0x08000011 if movie else 0x08000001, 0x05000000, 0x06c60260, 0x07042018, 0x03000000):
         gpu(value)
     fill = (0x02ffffff, 0, 0x00f001e0) if movie else (0x0200ff00, 0, 0x00f00140)
@@ -61,6 +61,12 @@ def write_test_disc(folder, workload=None):
         # Wait for an IRQ by polling a stable RAM word, with a load delay
         # slot and branch delay slot as in a typical disc streaming loop.
         code.extend([0x3c0a8010, 0xad400000, 0x8d4b0000, 0, 0x1160fffd, 0])
+    elif workload == 'busy':
+        # Active 24-bit scanout with the same bounded RAM loop as quads.
+        # No GPU writes or stable waits during measurement.
+        code.extend([0x3c0a8010, 0x240b0055, 0x240c0100, 0xad4b0000,
+                     0x8d4d0000, 0x258cffff, 0x01ac5826, 0x1580fffb,
+                     0x256b0001, 0x1000fff8, 0])
     elif workload == 'memory':
         # Fixed loop of SW, LW, ADDIU, ADDU, SLL, XOR, ANDI and OR.
         code.extend([0x3c0a8010, 0x240b0055, 0x240c0064])
@@ -120,7 +126,7 @@ def write_test_disc(folder, workload=None):
     (folder / 'demo.cue').write_text('FILE "demo.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
 
 
-def check(root, folder, workload=None, scale=1):
+def check(root, folder, workload=None, scale=1, assist=False):
     requests = []
     origin = 'https://player.test/'
     assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'apex.webp'}
@@ -150,13 +156,20 @@ def check(root, folder, workload=None, scale=1):
                 const report = Module.reportFrame;
                 window.samples = [];
                 Module.reportFrame = (...args) => {
-                    samples.push(args);
+                    samples.push([...args, Module.movieStall || 0]);
                     return report(...args);
                 };
             }''', scale)
+        if workload == 'busy' and not assist:
+            page.evaluate("""() => {
+                const el = document.getElementById('movieAssist');
+                if (!el) return;  // Compare earlier builds without assist.
+                el.checked = false;
+                el.dispatchEvent(new Event('change'));
+            }""")
         picker.set_input_files([folder / 'demo.cue', folder / 'demo.bin'])
         page.wait_for_selector('#launch', state='hidden')
-        if workload == 'movie':
+        if workload in ('movie', 'busy'):
             # The BIOS also flashes white on boot. Wait for the requested
             # 24-bit mode before checking pixels or starting the clock.
             page.wait_for_function('Module.sourceSize?.[3] && Module.sourceSize[0] === 320', polling=250)
@@ -164,7 +177,7 @@ def check(root, folder, workload=None, scale=1):
             page.wait_for_timeout(1000)
             png = page.screenshot(timeout=15000)
             r, g, b = Image.open(io.BytesIO(png)).convert('RGB').getpixel((600, 425))
-            if workload == 'movie':
+            if workload in ('movie', 'busy'):
                 if min(r, g, b) >= 120 and max(r, g, b) > 180:
                     break
             elif g > 220 and r < 25 and b < 25:
@@ -188,14 +201,27 @@ def check(root, folder, workload=None, scale=1):
             # Catch skipped execution while allowing partial reporting windows.
             if workload in ('poll', 'movie'):
                 assert all(row[13] > 0 and row[10] > 0 for row in samples), samples
+            elif assist:
+                assert all(row[13] == 0 and 90000 < row[10] < 286000 and
+                           row[14] in range(4) for row in samples), samples
+                # Toggle off during playback. Allow the first mixed interval
+                # to retire, then require the full baseline CPU budget.
+                page.evaluate('''() => {
+                    document.getElementById('movieAssist').click();
+                    samples.length = 0;
+                }''')
+                page.wait_for_function('samples.length >= 3')
+                restored = page.evaluate('samples.slice(-2)')
+                assert all(row[14] == 0 and abs(row[10] - 282500) < 2825
+                           for row in restored), restored
             else:
-                expected = {'memory': 326804, 'calls': 564480, 'quads': 284970}[workload]
+                expected = {'memory': 326804, 'calls': 564480, 'quads': 284970, 'busy': 282500}[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
                 # Changing registers or writes must prevent skipping work.
                 assert all(row[13] <= 0 for row in samples), samples
-            names.extend(['decode_ms', 'scale', 'idle_cycles'])
-            if workload == 'movie':
+            names.extend(['decode_ms', 'scale', 'idle_cycles', 'movie_stall'])
+            if workload in ('movie', 'busy'):
                 width, height, factor, movie = page.evaluate('Module.sourceSize')
                 assert movie and width == 320 and height > 0 and factor == 1, (width, height, factor, movie)
             surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
@@ -211,13 +237,16 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['calls', 'memory', 'quads', 'poll', 'movie'],
+    parser.add_argument('--benchmark', choices=['calls', 'memory', 'quads', 'poll', 'movie', 'busy'],
                         help='Report six steady-state samples after boot, using the configured entry PC')
+    parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on the busy benchmark')
     args = parser.parse_args()
+    if args.assist and args.benchmark != 'busy':
+        parser.error('--assist requires --benchmark busy')
     if args.scale != 1 and not args.benchmark:
         parser.error('--scale requires --benchmark')
     with TemporaryDirectory() as tmp:
         write_test_disc(Path(tmp), args.benchmark)
-        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale)
+        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist)
         if not args.benchmark:
             print('Disc-only player booted the test program locally.')
