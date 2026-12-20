@@ -539,7 +539,19 @@
          psx_rewind_set_depth((uint32_t)g_rewind_depth);
 --- a/src/interrupts.c
 +++ b/src/interrupts.c
-@@ -1090,9 +1090,18 @@
+@@ -622,4 +622,11 @@
+  * rewind or load#N can hit the 16K poll edge at a different guest point. */
+ static uint32_t s_fast_maintenance = 0;
++
++/* Idle skipping can span many frames between maintenance polls. Check
++ * queued browser requests sooner, at the same safe interrupt boundaries. */
++extern int savestate_pending(void);
++static inline int web_maintenance_due(uint64_t count) {
++    return !(count & 0x3FFFu) || (!(count & 63u) && savestate_pending());
++}
+
+ uint32_t psx_last_irq_check_pc(void) { return s_last_interrupt_check_pc; }
+@@ -1090,9 +1097,18 @@
  }
 
 +/* Keep the large setjmp frame and its Emscripten exception handling off the
@@ -558,14 +570,28 @@
 +#endif
      /* Publish this edge's resume PC BEFORE deferred present flush. The MotK
       * CDA0 gate reads s_last_interrupt_check_pc; leaving it at the previous
-@@ -1155,5 +1164,5 @@
+@@ -1155,5 +1171,5 @@
       * across peers. Edge PC + I_STAT are guest-deterministic; the wait
       * ping-pong reaches B a few instructions later, so no starvation. */
 -    if (!in_exception && psx_netplay_active()) {
 +    if (!in_exception && np_active) {
          const uint32_t wait_a = 0x8006CD54u;
          const uint32_t wait2_a = 0x800768C8u;
-@@ -1249,4 +1258,9 @@
+@@ -1177,5 +1193,5 @@
+         if (!(sr & 0x01u) || !(sr & (1u << 10))) {
+             s_irq_path_fast_sr++;
+-            if ((++s_fast_maintenance & 0x3FFFu) == 0) {
++            if (web_maintenance_due(++s_fast_maintenance)) {
+                 extern void savestate_poll(CPUState* cpu, uint32_t resume_pc);
+                 extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
+@@ -1231,5 +1247,5 @@
+         if ((i_stat & i_mask) == 0 && sw_pending == 0) {
+             s_irq_path_fast_none++;
+-            if ((++s_fast_maintenance & 0x3FFFu) == 0) {
++            if (web_maintenance_due(++s_fast_maintenance)) {
+                 extern void savestate_poll(CPUState* cpu, uint32_t resume_pc);
+                 extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
+@@ -1249,4 +1265,9 @@
          PSX_CHECK_INTERRUPTS_RETURN();
 
 +    web_check_irq_slow(cpu, sw_pending, np_present_after_irq);
@@ -575,6 +601,13 @@
 +    extern int g_ls_suppress_record;
      /* Mid path: unmasked IRQ already pending, ordinary compiled edge.
       * MotK VLC / FMV spend most BB edges here (sticky CD/VBlank bits).
+@@ -1260,5 +1281,5 @@
+         g_ls_suppress_record++;
+         total_checks++;
+-        if ((total_checks & 0x3FFFu) == 0) {
++        if (web_maintenance_due(total_checks)) {
+             extern void savestate_poll(CPUState* cpu, uint32_t resume_pc);
+             extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
 --- a/src/memory.c
 +++ b/src/memory.c
 @@ -629,5 +629,12 @@
