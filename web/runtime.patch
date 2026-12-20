@@ -130,6 +130,31 @@
 +    ++web_presents;
      uint64_t now;
      uint32_t gap;
+@@ -5590,6 +5655,24 @@
+         apply_input_override_to_sio(override);
+         return;
+     }
++    // Sample both browser ports together. Buttons arrive active-low.
++    // Bypass SDL controller auto-assignment so P2 cannot also steer P1.
++    const int first = EM_ASM_INT({
++        return Module['readPads'] ? Module['readPads']() : -1;
++    });
++    if (first >= 0) {
++        const int second = EM_ASM_INT({ return Module['secondPad']; });
++        for (int s = 0; s < 2; ++s) {
++            const int value = s ? second : first;
++            sio_set_pad_connected(s, value >= 0);
++            PsxNetPad pad{};
++            pad.connected = value >= 0;
++            pad.buttons = (uint16_t)value;
++            pad.lx = pad.ly = pad.rx = pad.ry = 0x80;
++            apply_pad_slot_to_sio(s, pad);
++        }
++        return;
++    }
+     int n = g_offline_pad_count;
+     if (n < 1) n = 1;
+     if (n > PSX_MAX_PLAYERS) n = PSX_MAX_PLAYERS;
 @@ -7063,4 +7128,5 @@
      }
 

@@ -435,7 +435,7 @@ function showDiscPicker(retry, ready) {
       byId(name + 'Tab').setAttribute('aria-pressed', page === name);
     }
     byId('title').textContent = byId(page + 'Tab').textContent;
-    if (page === 'key') render();
+    if (page === 'key') { render(); if (players) describePads(); }
     panel.scrollTop = 0;
     if (!panel.open) {
       release();
@@ -590,7 +590,91 @@ function showDiscPicker(retry, ready) {
     translated.add(event);
     canvas.dispatchEvent(event);
   }
+  const players = byId('players');
+  const padStatus = byId('padStatus');
+  const portIds = [null, null];
+  const secondKeys = {KeyI:4, KeyK:6, KeyJ:7, KeyL:5, KeyU:14, KeyO:15,
+    KeyP:13, KeyY:12, Digit7:10, Digit8:11, Digit9:8, Digit0:9,
+    BracketLeft:0, BracketRight:3};
+  const keyBits = [4,6,7,5,14,15,10,11,3,0,13,12,8,9,1,2];
+  const standardBits = [14,13,15,12,10,11,8,9,0,3,1,2,4,6,7,5];
+  let secondHeld = 0;
+  function digital(pad) {
+    if (!pad) return 0;
+    let mask = 0;
+    for (let i = 0; i < standardBits.length; i++) {
+      if (pad.buttons[i]?.pressed) mask |= 1 << standardBits[i];
+    }
+    const [x, y] = pad.axes;
+    if (!(mask & 0xa0)) mask |= x < -.5 ? 128 : x > .5 ? 32 : 0;
+    if (!(mask & 0x50)) mask |= y < -.5 ? 16 : y > .5 ? 64 : 0;
+    return mask;
+  }
+  function scanPads() {
+    let pads;
+    try { pads = navigator.getGamepads?.(); } catch {}
+    if (!pads) return [];
+    // Keep the other player's port stable when a controller disconnects.
+    for (let i = 0; i < 2; ++i) {
+      const pad = pads[portIds[i]];
+      if (!pad?.connected || pad.mapping !== 'standard') portIds[i] = null;
+    }
+    for (const pad of pads) {
+      if (!pad?.connected || pad.mapping !== 'standard' || portIds.includes(pad.index)) continue;
+      const free = portIds.indexOf(null);
+      if (free >= 0) portIds[free] = pad.index;
+    }
+    return pads;
+  }
+  function describePads() {
+    const pads = scanPads();
+    const label = i => pads[portIds[i]] ? 'Pad ' + (portIds[i] + 1) : 'Waiting for pad';
+    const mode = players.value;
+    const active = portIds[0] === null ? 1 : 0;
+    padStatus.textContent = mode === 'keys' ? 'P1 + P2 · Keyboard'
+      : mode === 'pads' ? 'P1 · ' + label(0) + '   /   P2 · ' + label(1)
+      : mode === 'mixed' ? 'P1 · Keyboard   /   P2 · ' + label(active)
+      : 'P1 · Keyboard + ' + label(active);
+    byId('padGuide').textContent = mode === 'solo' ? 'Choose a two-player setup for split-screen.'
+      : 'Choose Two Player Battle in the game menu.' + (mode === 'keys'
+        ? ' P2 uses I J K L to move, U / O to accelerate and brake, P to confirm, Y for Triangle, 7 / 8 to shift, 9 / 0 for L2 / R2 and [ / ] for Select / Start. P2 takes priority on these keys.' : '');
+    byId('padMap').hidden = mode === 'keys';
+  }
+  if (players) {
+    try {
+      const mode = localStorage.getItem('r4.players');
+      if (['solo','mixed','pads','keys'].includes(mode)) players.value = mode;
+    } catch {}
+    players.onchange = () => {
+      release();
+      describePads();
+      try { localStorage.setItem('r4.players', players.value); } catch {}
+    };
+    for (const name of ['gamepadconnected','gamepaddisconnected'])
+      window.addEventListener(name, describePads);
+    Module['readPads'] = () => {
+      const mode = players.value;
+      let one = 0, two = 0;
+      if (!panel.open && !document.hidden && document.hasFocus()) {
+        for (const action of counts.keys()) if (counts.get(action)) one |= 1 << keyBits[actions.indexOf(action)];
+        if (mode === 'keys') two = secondHeld;
+        else {
+          const pads = scanPads();
+          const first = pads[portIds[0]];
+          const other = pads[portIds[1]];
+          if (mode === 'mixed') two = digital(first || other);
+          else if (mode === 'pads') {
+            one = digital(first);
+            two = digital(other);
+          } else one |= digital(first || other);
+        }
+      }
+      Module['secondPad'] = mode === 'solo' ? -1 : 65535 ^ two;
+      return 65535 ^ one;
+    };
+  }
   function release() {
+    secondHeld = 0;
     for (const action of new Set(held.values())) send('keyup', action);
     held.clear();
     counts.clear();
@@ -628,6 +712,13 @@ function showDiscPicker(retry, ready) {
     }
     if (!held.has(code) && (byId('pickArea').classList.contains('picker') ||
         event.target.closest?.('button,input') || event.ctrlKey || event.metaKey || event.altKey)) return;
+    if (players?.value === 'keys' && Object.hasOwn(secondKeys, code)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const bit = 1 << secondKeys[code];
+      secondHeld = down ? secondHeld | bit : secondHeld & ~bit;
+      return;
+    }
     const action = slots[keys.indexOf(code)];
     if (!action && !targets.has(code)) return;
     // Suppress original SDL bindings even after a key has been reassigned.
