@@ -26,6 +26,24 @@ in the same browser profile for saves. Saves from a Codespace URL stay
 on that origin. Do not clear its data. A managed browser can restrict
 file selection, WebAssembly or storage. Follow your device policy.
 
+## Controllers and local multiplayer
+
+In the hosted disc player, choose **Controls → Local players** before starting a match.
+Connect a standard browser gamepad via USB or Bluetooth and press a button in
+the active tab. Use the D-pad or left stick for digital movement. The lower
+face button accelerates, the left brakes and the right confirms. Shoulder
+buttons shift. A D-pad direction takes priority over stick input on that axis.
+
+Choose keyboard vs controller, two controllers or shared keyboard. Then
+select **Two Player Battle** in the game. This is same-device split-screen.
+On a shared keyboard, Player 2 uses I/J/K/L for movement, U/O for acceleration
+and braking, P for confirm and ] for Start. Those keys take priority over
+custom Player 1 bindings. Some keyboards cannot register every combination.
+
+The choice is saved per browser. Return to single player to disconnect the
+second virtual port. The previous player and older personal builds lack
+the new input bridge and need a rebuild for these options.
+
 ## Optional personal build
 
 Install Git, Bash, a C++20 compiler, Make, CMake 3.20+, GNU patch and

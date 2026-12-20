@@ -107,6 +107,8 @@ dialog.comparing::backdrop { background:transparent }
 .row button { width:25%; padding:7px 2px; overflow-wrap:anywhere }
 #slots small { display:block; font-size:12px }
 #slots .row:has(button:not(:disabled) + button:not(:disabled)) span { color:var(--gold) }
+#players {width:100%;padding:12px;background:#222;color:white;border:1px solid #666;border-radius:5px}
+#padStatus {color:var(--gold);font:600 13px monospace}
 #keyPage nav { margin-top:14px }
 #videoPage label { display:flex; align-items:center; gap:12px; cursor:pointer }
 #videoPage input { width:18px; height:18px; flex:none; margin:0; accent-color:var(--gold) }
@@ -335,6 +337,17 @@ main:fullscreen #quick { display:block }
 </details>
 </section>
 <section id="keyPage">
+<h3><label for="players">Local players</label></h3>
+<select id="players">
+<option value="solo">1P · Keyboard or controller</option>
+<option value="mixed">2P · Keyboard vs controller</option>
+<option value="pads">2P · Two controllers</option>
+<option value="keys">2P · Shared keyboard</option>
+</select>
+<p id="padStatus" role="status"></p>
+<p id="padGuide"></p>
+<p id="padMap">Press a button to connect a standard gamepad. Steer with the D-pad or left stick. Bottom accelerates, left brakes, right confirms. Use L1 / R1 to shift.</p>
+<h3>Player 1 · Keyboard</h3>
 <p id="notice" role="status">Choose a key, then press its replacement. Esc cancels.</p>
 <div id="bindings"></div>
 <nav><button id="reset">Restore defaults</button></nav></section>

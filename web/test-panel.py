@@ -73,6 +73,8 @@ def check_picker(page):
     page.click("#restoreVideo")
     assert page.evaluate("Module.adaptiveAudio && Module.canvas.style.filter === 'none'")
     page.set_viewport_size({"width": 1280, "height": 720})
+    page.click("#done")
+    check_pads(page)
     page.reload()
 
 
@@ -118,6 +120,49 @@ def check_launch(page, web, script):
     page.evaluate("void pickDisc(true)")
     assert "Unable to open" in page.inner_text("#pickArea")
     page.unroute(origin + "**", serve)
+
+
+def check_pads(page):
+    page.evaluate("""() => {
+        const pad = index => ({index, connected:true, mapping:'standard',
+            buttons:Array.from({length:16}, () => ({pressed:false})), axes:[0,0]});
+        window.pads = [pad(0), pad(1)];
+        navigator.getGamepads = () => pads;
+        pads[0].buttons[14].pressed = true;
+        pads[0].buttons[0].pressed = true;
+        pads[0].axes[0] = 1;
+        pads[1].buttons[15].pressed = true;
+        pads[1].buttons[2].pressed = true;
+    }""")
+    def read():
+        return page.evaluate("[Module.readPads(), Module.secondPad]")
+
+    def select(mode):
+        page.click('#controls')
+        page.select_option('#players', mode)
+        assert read() == [65535, -1 if mode == 'solo' else 65535]
+        page.click('#done')
+        page.wait_for_function('document.activeElement === Module.canvas')
+
+    select('pads')
+    assert read() == [0xffff ^ 0x4080, 0xffff ^ 0x8020]
+    page.evaluate("pads[0] = null")
+    assert read() == [0xffff, 0xffff ^ 0x8020]
+    select('mixed')
+    page.keyboard.down('ArrowLeft')
+    assert read() == [0xff7f, 0xffff ^ 0x8020], read()
+    page.keyboard.up('ArrowLeft')
+    select('keys')
+    page.keyboard.down('z')
+    page.keyboard.down('l')
+    assert read() == [0xbfff, 0xffdf]
+    page.evaluate("window.dispatchEvent(new Event('blur'))")
+    assert read() == [65535, 65535]
+    page.keyboard.up('z')
+    page.keyboard.up('l')
+    select('solo')
+    page.evaluate('pads.length = 0')
+    assert read() == [65535, -1]
 
 
 def check_panel(page):
