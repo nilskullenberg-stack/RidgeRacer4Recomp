@@ -237,7 +237,7 @@ main:fullscreen #quick { display:block }
     <div class="hero">
       <div class="art">
         <img class="poster" fetchpriority="high" alt="" decoding="async">
-        <img id="cover" hidden alt="Your selected gameplay screenshot">
+        <img id="cover" decoding="async" hidden alt="Your selected gameplay screenshot">
       </div>
       <div class="identity">
         <div class="serial"><b>NTSC-U</b> SLUS-00797</div>
@@ -387,9 +387,32 @@ var Module = {
   });
 
   const meter = document.getElementById('meter');
-  let summary = '', details = '';
+  let summary = '', sample;
+  // Keep the latest sample so opening the meter never waits for another tick.
+  function formatDetails({fill, missing, dropped, gap, work, draw, wait, skipped,
+                          interpreted, decode, scale, idle, info, stall}) {
+    let details = fill < 0 ? '\nAudio stats unavailable' :
+      '\nAudio queue ' + Math.round(fill) + ' ms' +
+      '\nUnderrun ' + missing.toFixed(1) + ' ms' +
+      '\nDropped ' + dropped.toFixed(1) + ' ms' +
+      '\nMax callback gap ' + Math.round(gap) + ' ms';
+    if (Number.isFinite(draw)) {
+      details += '\nWork ' + work.toFixed(1) + ' · Draw ' + draw.toFixed(1) +
+                 ' · Wait ' + wait.toFixed(1) + ' ms' +
+                 '\nVideo decode ' + decode.toFixed(1) + ' ms · ' + scale + '×' +
+                 '\nSkipped presents ' + skipped +
+                 '\nInterpreted ' + Math.round(interpreted) + ' insns/frame';
+      const excess = work + draw - 1000 / 59.94;
+      if (excess > .05)
+        details += '\nOver budget by ' + excess.toFixed(1) + ' ms';
+      if (idle >= 0) details += '\nIdle skip ' + Math.round(idle) + ' cycles/frame';
+    }
+    if (stall) details += '\nMovie assist +' + stall + ' cycles/instruction';
+    return info ? details + '\n' + info : details;
+  }
   function updateMeter() {
-    const next = summary + (meter.getAttribute('aria-expanded') === 'true' ? details : '');
+    if (!sample) return;
+    const next = summary + (meter.getAttribute('aria-expanded') === 'true' ? formatDetails(sample) : '');
     if (meter.textContent !== next) meter.textContent = next;
   }
   meter.onclick = () => {
@@ -427,34 +450,25 @@ var Module = {
     return reducing;
   }
   Module['reportFrame'] = (fps, speed, fill, missing, dropped, gap, work, draw, wait, skipped, interpreted = 0, decode = 0, scale = 1, idle = -1) => {
-    summary = fps.toFixed(1) + ' FPS · ' + Math.round(speed * 100) + '% speed';
-    details = fill < 0 ? '\nAudio stats unavailable' :
-      '\nAudio queue ' + Math.round(fill) + ' ms' +
-      '\nUnderrun ' + missing.toFixed(1) + ' ms' +
-      '\nDropped ' + dropped.toFixed(1) + ' ms' +
-      '\nMax callback gap ' + Math.round(gap) + ' ms';
-    if (Number.isFinite(draw)) {
-      details += '\nWork ' + work.toFixed(1) + ' · Draw ' + draw.toFixed(1) +
-                 ' · Wait ' + wait.toFixed(1) + ' ms' +
-                 '\nVideo decode ' + decode.toFixed(1) + ' ms · ' + scale + '×' +
-                 '\nSkipped presents ' + skipped +
-                 '\nInterpreted ' + Math.round(interpreted) + ' insns/frame';
-      if (idle >= 0) details += '\nIdle skip ' + Math.round(idle) + ' cycles/frame';
-    }
+    let info = '';
     const source = Module['sourceSize'];
     if (source && source[0]) {
       const [w, h, factor, movie] = source;
-      const info = (movie ? 'Movie · native' : 'Frame · ' + factor + '×') +
+      info = (movie ? 'Movie · native' : 'Frame · ' + factor + '×') +
         ' · ' + w + '×' + h + ' → canvas ' + canvas.width + '×' + canvas.height;
-      if (movie && Module['movieStall'])
-        details += '\nMovie assist +' + Module['movieStall'] + ' cycles/instruction';
-      details += '\n' + info;
       const output = document.getElementById('sourceInfo');
       if (output.textContent !== info) output.textContent = info;
     }
     const visible = document.getElementById('showMeter').checked;
     if (meter.hidden === visible) meter.hidden = !visible;
-    if (visible) updateMeter();
+    if (visible) {
+      summary = fps.toFixed(1) + ' FPS · ' + Math.round(speed * 100) + '% speed';
+      sample = {fill, missing, dropped, gap, work, draw, wait, skipped, interpreted,
+                decode, scale, idle, info, stall: source?.[3] && Module['movieStall']};
+      updateMeter();
+    } else if (meter.textContent) {
+      meter.textContent = '';
+    }
     return Number(adjustPresentation(speed, work, draw, wait, skipped));
   };
   const canvas = Module.canvas;
@@ -591,8 +605,19 @@ if (!document.querySelector('#runtime script')) {
     const saved = JSON.parse(localStorage.getItem(key));
     if (Array.isArray(saved)) photos = saved.filter(x => typeof x === 'string' && x.startsWith('data:image/jpeg;base64,')).slice(0, 3);
   } catch {}
+  const launch = get('launch');
   function paint() {
     strip.replaceChildren();
+    // Release decoded images during play, including after a fresh capture.
+    // Keep the gallery data for a retry or the next launch.
+    if (launch.hidden || photos.length) {
+      poster.hidden = true;
+      poster.removeAttribute('src');
+    }
+    if (launch.hidden) {
+      cover.removeAttribute('src');
+      return;
+    }
     changeCover.hidden = !!photos.length;
     if (photos.length) cover.src = photos[0];
     else {
@@ -606,6 +631,8 @@ if (!document.querySelector('#runtime script')) {
     photos.forEach((src, i) => {
       const button = document.createElement('button');
       const image = new Image();
+      image.decoding = 'async';
+      image.loading = 'lazy';
       image.src = src;
       image.alt = 'Set photo ' + (i + 1) + ' as cover';
       button.setAttribute('aria-pressed', i === 0);
@@ -672,11 +699,12 @@ if (!document.querySelector('#runtime script')) {
       Module.canvas.focus();
     }
   };
-  const launch = get('launch');
-  function syncCapture() { capture.hidden = !launch.hidden || !Module.canvas.captureStream; }
+  function syncCapture() {
+    capture.hidden = !launch.hidden || !Module.canvas.captureStream;
+    paint();
+  }
   new MutationObserver(syncCapture).observe(launch, {attributes:true, attributeFilter:['hidden']});
   syncCapture();
-  paint();
 
   // The standalone launcher can load older builds. Only offer HD presets
   // when the loaded runtime provides the texture LOD control.
