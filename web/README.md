@@ -184,8 +184,10 @@ well as speed. This test also switches the setting off and checks that
 normal timing returns. Neither test decodes actual video.
 
 These tests boot an original test program at the configured game entry PC.
-They call a subroutine on another page, change its return delay slot in
-RAM, then verify register values, word loads and branch delay slots before
+They verify that a JAL delay slot reads the new link, that J leaves the link
+register at zero after the return slot clears it, and that the jump slot
+runs exactly once. They also change a return delay slot in RAM between
+cross-page calls and check word loads and conditional branches before
 drawing. The movie test puts the display in 24-bit mode, checks that scanout
 stays at native resolution and polls a stable RAM word. It measures waiting
 and scanout only. It does not play or decode an actual movie. The memory

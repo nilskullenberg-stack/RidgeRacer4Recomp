@@ -1247,23 +1247,26 @@
 +#endif
      if (pc_entry) pc_entry->hits++;
      {
-@@ -3005,5 +3036,42 @@
+@@ -3005,5 +3036,62 @@
  #endif
          cosim_exec_one_begin();
 -        int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
 +#if defined(R4_DISC_ONLY) && defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !STARVATION_RING_ENABLED
-+        // BEQ/BNE and the canonical JR $ra. Snapshot the destination
++        // BEQ/BNE, J/JAL and JR $ra. Snapshot the destination
 +        // before the delay slot, then keep the normal interrupt pump.
 +        int transferred;
 +        const int returning = insn == 0x03e00008u;
-+        if (((op_field(insn) & ~1u) == 4 || returning) && !s_ld_pend_armed &&
++        const unsigned op = op_field(insn);
++        const int direct = (op & ~1u) == 2;
++        if (((op & ~1u) == 4 || returning || direct) && !s_ld_pend_armed &&
 +            (pc & 0x1fffffffu) >= DIRTY_RAM_KERNEL_WINDOW_END &&
 +            (pc & 0x1fffffffu) < 0x00800000u && !pgxp_enabled() &&
 +            !g_ls_replay_active && !g_precise_mode) {
 +            if (web_movie_stall) psx_advance_cycles(web_movie_stall);
 +            psx_icache_fetch_interp(cpu, pc);
-+            // JR $ra depends on register 31 only (rt and rd are zero).
-+            unsigned rs = rs_field(insn), rt = rt_field(insn);
++            // J has no register dependency. JAL writes the link before its slot.
++            unsigned rs = direct ? (op == 3 ? 31 : 0) : rs_field(insn);
++            unsigned rt = direct ? 0 : rt_field(insn);
 +            if (!g_event_step_conservative && psx_cycle_count + 1 < psx_next_service_cycle &&
 +                web_try_charge(cpu)) {
 +                if (rs) cpu->read_absorb[rs] = 0;
@@ -1271,7 +1274,10 @@
 +                psx_cyc_lds(cpu);
 +            } else interp_cyc_step(cpu, web_dep_mask(pc, insn));
 +            uint32_t dest = cpu->gpr[31];
-+            if (!returning) {
++            if (direct) {
++                dest = ((pc + 4) & 0xf0000000u) | (target26(insn) << 2);
++                if (op == 3) cpu->gpr[31] = pc + 8;
++            } else if (!returning) {
 +                int taken = (cpu->gpr[rs] == cpu->gpr[rt]) ^ (op_field(insn) & 1u);
 +                dest = taken ? pc + 4u + ((uint32_t)simm16_field(insn) << 2) : pc + 8u;
 +            }
@@ -1282,8 +1288,22 @@
 +                if (!web_movie_stall && web_try_alu(cpu, pc + 4, fetch_word((pc + 4) & 0x1fffffffu)))
 +                    ++g_dirty_ram_insns_run;
 +                else exec_delay_slot(cpu, pc + 4);
-+                cpu->pc = dest;
 +                transferred = 1;
++                if (op == 3) {
++                    // Resolve after the slot, which can modify the callee.
++                    // The disc player has no static game dispatcher. Preserve
++                    // the native overlay and nonlocal return contracts.
++                    extern int overlay_loader_call_native(CPUState *, uint32_t);
++                    uint32_t sp = cpu->gpr[29];
++                    cpu->pc = 0;
++                    if (overlay_loader_call_native(cpu, dest)) {
++                        if (!g_psx_call_bail && !cpu->pc && !psx_call_contract(cpu, pc + 8, sp))
++                            transferred = dirty_ram_finish_call_return(cpu, pc + 8, &next_pc);
++                    } else if (!is_local_dirty_target(dest) ||
++                               !dirty_ram_word_looks_decodable(fetch_word(dest & 0x1fffffffu))) {
++                        transferred = dispatch_nonlocal_call(cpu, dest, pc + 8, &next_pc);
++                    } else cpu->pc = dest;
++                } else cpu->pc = dest;
 +            }
 +        } else transferred = web_step(cpu, pc, insn, &next_pc);
 +#else
