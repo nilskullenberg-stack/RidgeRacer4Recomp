@@ -227,6 +227,7 @@ python3 web/test-disc-only.py build/hosted --benchmark busy
 python3 web/test-disc-only.py build/hosted --benchmark busy --assist
 python3 web/test-disc-only.py build/hosted --benchmark memory
 python3 web/test-disc-only.py build/hosted --benchmark calls
+python3 web/test-disc-only.py build/hosted --benchmark compare
 python3 web/test-disc-only.py build/hosted --benchmark branches
 python3 web/test-disc-only.py build/hosted --benchmark poll
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
@@ -248,7 +249,10 @@ drawing. The movie test puts the display in 24-bit mode, checks that scanout
 stays at native resolution and polls a stable RAM word. It measures waiting
 and scanout only. It does not play or decode an actual movie. The memory
 test loops over cached loads, stores and integer operations. The calls test
-stresses jumps, conditional branches and returns. The branches test alternates
+stresses jumps, conditional branches and returns. The compare test checks
+signed and unsigned bounds before drawing, including sign extension of
+the SLTIU immediate. It then accumulates comparison results for a changing
+counter. The branches test alternates
 between two distinct targets without stores and requires full instruction
 retirement. The poll test repeatedly checks a stable word and requires
 idle skipping to activate. The quads test submits

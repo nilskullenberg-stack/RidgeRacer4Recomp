@@ -57,6 +57,12 @@ def write_test_disc(folder, workload=None):
             0x14490003, 0x2442ffff, 0x1000ffff, 0,
             0x1449ffff, 0,
         ])
+    if workload == 'compare':
+        # -1 < 65536 only when signed. 65536 < sign-extended -1 only
+        # when unsigned. Trap before the green frame on a wrong result.
+        code.extend([0x2402ffff, 0x3c030001, 0x0043202a, 0x1080ffff, 0,
+                     0x0043202b, 0x1480ffff, 0, 0x2864ffff, 0x1480ffff, 0,
+                     0x2c64ffff, 0x1080ffff, 0])
     code.append(0x3c081f80)  # t0 = 0x1f800000 for the GP0 and GP1 registers
 
     def gpu(value, reg=0x1814):
@@ -106,6 +112,12 @@ def write_test_disc(folder, workload=None):
         # Alternate two resume PCs without RAM or MMIO activity. Both slots
         # do real work. An idle skip here would consume guest time incorrectly.
         code.extend([0x10000001, 0x24420001, 0x1000fffd, 0x24630001])
+    elif workload == 'compare':
+        # Compare a changing counter to register and immediate bounds.
+        # Accumulate results, including one in the branch delay slot.
+        code.extend([0x0043202a, 0x0043282b, 0x2846ffff, 0x2c47ffff,
+                     0x24420001, 0x00852021, 0x00c73021, 0x00862021,
+                     0x1000fff7, 0x01445021])
     elif workload == 'calls':
         # Cross the page boundary on each call. The branch alternates
         # between taken and untaken as the subroutine increments v0 by 3.
@@ -249,7 +261,7 @@ def check(root, folder, workload=None, scale=1, assist=False):
                 assert all(row[14] == 0 and abs(row[10] - 282500) < 2825
                            for row in restored), restored
             else:
-                expected = {'memory': 326804, 'calls': 564480, 'branches': 564480, 'quads': 284970, 'busy': 282500}[workload]
+                expected = {'memory': 326804, 'calls': 564480, 'compare': 564480, 'branches': 564480, 'quads': 284970, 'busy': 282500}[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
                 # Changing registers or writes must prevent skipping work.
@@ -296,7 +308,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['branches', 'calls', 'memory', 'quads', 'poll', 'movie', 'busy'],
+    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'quads', 'poll', 'movie', 'busy'],
                         help='Report six steady-state samples after boot, using the configured entry PC')
     parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on the busy benchmark')
     args = parser.parse_args()
