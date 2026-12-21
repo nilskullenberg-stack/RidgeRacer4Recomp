@@ -39,6 +39,10 @@ def write_test_disc(folder, workload=None):
             0x08000000 | (((entry + 12 * 4) >> 2) & 0x03ffffff),
             0x25ef0001, 0x1000ffff, 0,
             0x25ce0001, 0x15eeffff, 0, 0x17e0ffff, 0,
+            # The JAL slot replaces a trap at the destination with JR ra.
+            # Fetching the old target or skipping its slot traps before video.
+            0x3c0a8008, 0x3c0903e0, 0x35290008, 0x24020000,
+            jal + 4, 0xad49e010, 0x24090001, 0x1449ffff, 0,
             0x24020000, jal, 0x24420001,       # v0 = 0, call with v0 += 1
             0x3c0a8008, 0x3c092442, 0x35290002,
             0xad49e004,                        # overwrite sub + 4 with addiu v0,v0,2
@@ -111,9 +115,10 @@ def write_test_disc(folder, workload=None):
         struct.pack_into('<I', exe, offset, value)
     struct.pack_into(f'<{len(code)}I', exe, 2048 + entry - base, *code)
     if workload:
-        struct.pack_into('<IIII', exe, 2048 + sub - base,
+        struct.pack_into('<IIIIII', exe, 2048 + sub - base,
                          0x03e00008, 0x24420001,  # jr ra, v0 += 1
-                         0x03e00008, 0x241f0000)  # jr ra, ra = 0
+                         0x03e00008, 0x241f0000,  # jr ra, ra = 0
+                         0x1000ffff, 0x24420001)  # replaced at runtime
     iso = pycdlib.PyCdlib()
     iso.new(interchange_level=1, vol_ident='DISC_TEST', sys_ident='PLAYSTATION')
     cnf = b'BOOT = cdrom:\\SLUS_007.97;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFFF0\r\n'
@@ -204,7 +209,21 @@ def check(root, folder, workload=None, scale=1, assist=False):
                 assert r > 220 and g < 25 and b < 25, (point, r, g, b)
             # Discard two reporting intervals after the screenshot and boot.
             page.evaluate('samples.length = 0')
-            page.wait_for_function('samples.length >= 8', polling=250)
+            # Distinguish renderer CPU usage from wall time lost to other
+            # processes. Use the same six reporting intervals as the meter.
+            session = page.context.new_cdp_session(page)
+            session.send('Performance.enable')
+
+            def counters():
+                metrics = session.send('Performance.getMetrics')['metrics']
+                values = {item['name']: item['value'] for item in metrics}
+                return values.get('ThreadTime'), values['Timestamp']
+
+            page.wait_for_function('samples.length >= 2', polling=50)
+            start_cpu, start_time = counters()
+            page.wait_for_function('samples.length >= 8', polling=50)
+            end_cpu, end_time = counters()
+            session.detach()
             samples = page.evaluate('samples.slice(2, 8)')
             names = ['fps', 'speed', 'queue_ms', 'underrun_ms', 'dropped_ms', 'gap_ms',
                      'work_ms', 'draw_ms', 'wait_ms', 'skipped', 'instructions']
@@ -238,8 +257,14 @@ def check(root, folder, workload=None, scale=1, assist=False):
             surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
             assert surface[0] * 3 == surface[1] * 4 and surface[0] >= 320 * scale, surface
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
-            print(json.dumps(dict(workload=workload, scale=scale, canvas=surface,
-                                  medians=medians, samples=samples)), flush=True)
+            result = dict(workload=workload, scale=scale, canvas=surface,
+                          medians=medians, samples=samples)
+            rate = 59.94 * sum(row[1] for row in samples) / len(samples)
+            if (start_cpu is not None and end_cpu is not None and end_cpu > start_cpu
+                    and end_time > start_time and rate > 0):
+                result['thread_ms_per_tick'] = round(
+                    1000 * (end_cpu - start_cpu) / ((end_time - start_time) * rate), 4)
+            print(json.dumps(result), flush=True)
         if not workload:
             # Save a real Wasm frame. This synthetic program fills the screen
             # green so an empty, stale or channel-swapped preview is detectable.
