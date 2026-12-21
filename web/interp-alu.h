@@ -21,8 +21,31 @@ static inline int web_try_charge(CPUState *cpu) {
     return 1;
 }
 
+static inline __attribute__((always_inline)) int web_finish_alu(
+        CPUState *cpu, uint32_t pc, unsigned op, unsigned rs, unsigned rt,
+        unsigned rd, unsigned dst, unsigned value) {
+    if (s_ld_pend_armed || g_ls_replay_active || g_event_step_conservative ||
+        g_precise_mode || (pc & 0x1fffffffu) < DIRTY_RAM_KERNEL_WINDOW_END ||
+        g_psx_icache_active < 0 ||
+        (g_psx_icache_active && g_psx_icache_tv[(pc & 0xffcu) >> 2] != pc) ||
+        psx_cycle_count + 1 >= psx_next_service_cycle ||
+        pgxp_enabled() || psx_ws_backdrop_preload()) return 0;
+
+    if (!web_try_charge(cpu)) return 0;
+    exec_pc_table_record(pc);
+    /* Same order as interp_cyc_step. The fixed register roles replace
+     * a variable bit-mask walk. Never clear the credit in slot zero. */
+    if (rs) cpu->read_absorb[rs] = 0;
+    if (rt) cpu->read_absorb[rt] = 0;
+    if (!op && rd) cpu->read_absorb[rd] = 0;
+    psx_cyc_lds(cpu);
+    cpu->gpr[dst] = value;
+    cpu->gpr[0] = 0;
+    return 1;
+}
+
 // Keep this leaf outside the large Asyncify-instrumented dispatch loop.
-static __attribute__((noinline)) int web_try_alu(
+static __attribute__((noinline)) int web_basic_alu(
         CPUState *cpu, uint32_t pc, uint32_t insn) {
     unsigned op = op_field(insn);
     if (op && op != 9 && (op < 12 || op > 15)) return 0;
@@ -66,24 +89,54 @@ static __attribute__((noinline)) int web_try_alu(
             break;
         }
     }
-    if (s_ld_pend_armed || g_ls_replay_active || g_event_step_conservative ||
-        g_precise_mode || (pc & 0x1fffffffu) < DIRTY_RAM_KERNEL_WINDOW_END ||
-        g_psx_icache_active < 0 ||
-        (g_psx_icache_active && g_psx_icache_tv[(pc & 0xffcu) >> 2] != pc) ||
-        psx_cycle_count + 1 >= psx_next_service_cycle ||
-        pgxp_enabled() || psx_ws_backdrop_preload()) return 0;
+    return web_finish_alu(cpu, pc, op, rs, rt, rd, dst, value);
+}
 
-    if (!web_try_charge(cpu)) return 0;
-    exec_pc_table_record(pc);
-    /* Same order as interp_cyc_step. The fixed register roles replace
-     * a variable bit-mask walk. Never clear the credit in slot zero. */
-    if (rs) cpu->read_absorb[rs] = 0;
-    if (rt) cpu->read_absorb[rt] = 0;
-    if (!op && rd) cpu->read_absorb[rd] = 0;
-    psx_cyc_lds(cpu);
-    cpu->gpr[dst] = value;
-    cpu->gpr[0] = 0;
-    return 1;
+// Keep extra widescreen probes out of the common arithmetic path.
+static __attribute__((noinline)) int web_compare_alu(
+        CPUState *cpu, uint32_t pc, uint32_t insn) {
+    unsigned op = op_field(insn);
+    unsigned rs = rs_field(insn), rt = rt_field(insn), rd = rd_field(insn);
+    uint32_t a = cpu->gpr[rs], b = cpu->gpr[rt], value;
+    if (!op) {
+        switch (funct_field(insn)) {
+        case 0x2a:
+            value = (int32_t)a < (int32_t)b;
+            if (psx_ws_aspect_cone_site(cpu, pc, insn, value, NULL) ||
+                psx_ws_cull_keep_site(pc, insn, value, NULL)) return 0;
+            break;
+        case 0x2b:
+            value = a < b;
+            if (psx_ws_cull_keep_site(pc, insn, value, NULL)) return 0;
+            break;
+        default: return 0;
+        }
+    } else {
+        switch (op) {
+        // Probe only. Let the decoder apply any configured culling overrides.
+        case 10:
+        case 11: {
+            int32_t imm = simm16_field(insn);
+            if (op == 10) {
+                value = (int32_t)a < imm;
+                if (psx_ws_aspect_cone_site(cpu, pc, insn, value, NULL) ||
+                    psx_ws_is_cull_slti_lower_site(pc) || psx_ws_is_cull_slti_site(pc)) return 0;
+            } else {
+                value = a < (uint32_t)imm; // SLTIU also sign-extends its immediate.
+                if (psx_ws_is_cull_vxrange_site(pc) || psx_ws_is_cull_range_site(pc)) return 0;
+            }
+            if (psx_ws_cull_keep_site(pc, insn, value, NULL) ||
+                psx_ws_is_cull_depth_site(pc) || psx_ws_auto_cull_on()) return 0;
+            break;
+        }
+        default: return 0;
+        }
+    }
+    return web_finish_alu(cpu, pc, op, rs, rt, rd, op ? rt : rd, value);
+}
+
+static inline int web_try_alu(CPUState *cpu, uint32_t pc, uint32_t insn) {
+    return web_basic_alu(cpu, pc, insn) || web_compare_alu(cpu, pc, insn);
 }
 
 // Aligned RAM LW after the interpreter's address, feature and cache checks.

@@ -20,6 +20,22 @@ int psx_ws_is_cull_bias_site(uint32_t pc) { return bias; }
 int psx_ws_is_cull_negsub_site(uint32_t pc) { return bias; }
 int psx_ws_is_signed_x_bound_site(uint32_t pc, uint32_t insn) { return bias; }
 
+static int hook;
+int psx_ws_aspect_cone_site(CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t value, uint32_t *out) {
+    assert(!out);
+    return hook == 1;
+}
+int psx_ws_cull_keep_site(uint32_t pc, uint32_t insn, uint32_t value, uint32_t *out) {
+    assert(!out);
+    return hook == 2;
+}
+int psx_ws_is_cull_slti_lower_site(uint32_t pc) { return hook == 3; }
+int psx_ws_is_cull_slti_site(uint32_t pc) { return hook == 4; }
+int psx_ws_is_cull_vxrange_site(uint32_t pc) { return hook == 5; }
+int psx_ws_is_cull_range_site(uint32_t pc) { return hook == 6; }
+int psx_ws_is_cull_depth_site(uint32_t pc) { return hook == 7; }
+int psx_ws_auto_cull_on(void) { return hook == 8; }
+
 static uint8_t ram[2 << 20];
 uint8_t *g_psx_ram = ram;
 int g_psx_load_delay = 1, g_psx_cyc_bb_defer;
@@ -62,6 +78,9 @@ int main(void) {
             {reg | 7, (uint32_t)((int32_t)b >> (a & 31))},
             {reg | 33, a + b}, {reg | 35, a - b}, {reg | 36, a & b}, {reg | 37, a | b},
             {reg | 38, a ^ b}, {reg | 39, ~(a | b)},
+            {reg | 42, (int32_t)a < (int32_t)b}, {reg | 43, a < b},
+            {arg | (10u << 26), (int32_t)a < (int16_t)imm},
+            {arg | (11u << 26), a < (uint32_t)(int16_t)imm},
             {arg | (9u << 26), a + (int16_t)imm}, {arg | (12u << 26), a & imm},
             {arg | (13u << 26), a | imm}, {arg | (14u << 26), a ^ imm},
             {arg | (15u << 26), imm << 16}
@@ -151,6 +170,14 @@ int main(void) {
     }
     assert(!web_try_alu(&cpu, pc, 0x03e00008)); // jr ra
     assert(!web_try_alu(&cpu, pc, 0x8d4d0000)); // lw
+    for (hook = 1; hook <= 8; ++hook) {
+        if (hook <= 2) assert(!web_try_alu(&cpu, pc, 0x0043202a));
+        if (hook == 2) assert(!web_try_alu(&cpu, pc, 0x0043202b));
+        if (hook != 5 && hook != 6) assert(!web_try_alu(&cpu, pc, 0x2864ffff));
+        if (hook == 2 || hook >= 5) assert(!web_try_alu(&cpu, pc, 0x2c64ffff));
+        assert(psx_cycle_count == 100 && !memcmp(&cpu, &before, sizeof cpu));
+    }
+    hook = 0;
     bias = 1;
     assert(!web_try_alu(&cpu, pc, 0x00020823));
     assert(!web_try_alu(&cpu, pc, 0x3c028000));
@@ -198,5 +225,5 @@ int main(void) {
             }
         }
     }
-    puts("69,632 integer operations, batch timing and fallback gates passed.");
+    puts("86,016 integer operations, batch timing and fallback gates passed.");
 }
