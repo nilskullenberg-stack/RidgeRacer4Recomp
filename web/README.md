@@ -253,6 +253,30 @@ after warm-up as JSON. Compare median `work_ms` at the same interpreted
 instruction count. `speed` is a fraction of real time. These synthetic workloads
 do not measure music quality or actual race FPS.
 
+### Comparing interpreter changes
+
+Release builds of the disc-only player use LLVM link-time optimization
+for the interpreter and seven runtime dependencies. This lets LLVM inline
+small helpers across files while keeping the BIOS and frontend out of
+the optimization pass. The scheduler, Asyncify and guest clock stay enabled.
+
+For a repeatable comparison, stage both builds, close competing tabs and
+run the following on the same machine. Repeat in reverse order to check
+for thermal or background load effects.
+
+```sh
+for workload in busy calls memory; do
+  for build in baseline candidate; do
+    python3 web/test-disc-only.py "build/$build" --benchmark "$workload" > "$build-$workload.json" || exit 1
+  done
+done
+```
+
+The busy test disables movie assistance. Check that `movie_stall` and
+`idle_cycles` stay at zero and compare `instructions` before interpreting
+the change in `work_ms`. Check `wait_ms` separately because the browser
+can spend extra time waiting after the CPU finishes early.
+
 ## Maintaining the port
 
 `runtime.cmake` copies selected files into the build directory and applies
