@@ -84,10 +84,10 @@ static void web_expand(WebPage *slot, const uint16_t *src) {
 static void web_build_page(WebPage *slot, int width) {
     static uint16_t decoded[65536];
     const int bits = width == 64 ? 4 : 8;
-    const int count = 16 / bits;
+    const int shift = width == 64 ? 2 : 1;
     unsigned hash = 2166136261u;
     for (int i=0; i<65536; ++i) {
-        int index = (slot->words[i/count] >> ((i%count)*bits)) & ((1<<bits)-1);
+        int index = (slot->words[i >> shift] >> ((i & ((1 << shift)-1))*bits)) & ((1<<bits)-1);
         decoded[i] = slot->palette[index];
         hash = (hash ^ decoded[i]) * 16777619u;
     }
@@ -99,6 +99,25 @@ static void web_build_page(WebPage *slot, int width) {
     }, hash, decoded, slot->hd)) return;
 #endif
     web_expand(slot, decoded);
+}
+
+// The cache compares complete 128 or 256 byte rows, with a 2048 byte VRAM pitch.
+// Reduce four vectors at once. Exit early on a changed group, including mask bits.
+static inline int web_page_equal(const uint16_t *words, const uint16_t *base, int width) {
+    for (int y = 0; y < 256; ++y, words += width, base += 1024) {
+#ifdef __wasm_simd128__
+        for (int x = 0; x < width; x += 32) {
+            v128_t diff = wasm_v128_load(words+x) ^ wasm_v128_load(base+x);
+            diff |= wasm_v128_load(words+x+8) ^ wasm_v128_load(base+x+8);
+            diff |= wasm_v128_load(words+x+16) ^ wasm_v128_load(base+x+16);
+            diff |= wasm_v128_load(words+x+24) ^ wasm_v128_load(base+x+24);
+            if (wasm_v128_any_true(diff)) return 0;
+        }
+#else
+        if (memcmp(words, base, width*sizeof(*words))) return 0;
+#endif
+    }
+    return 1;
 }
 
 // Projected area per source texel is a distance proxy when the PSX submits
@@ -132,9 +151,7 @@ static const uint16_t *web_detail(const RTarget *t, int page, int cx, int cy,
         if (p->frame && p->page==page && p->cx==cx && p->cy==cy) {
             if (p->frame == web_frame) return p->hd;
             if (!memcmp(p->palette,palette,colors*2)) {
-                int row = 0;
-                while (row<256 && !memcmp(p->words+row*width,base+row*1024,width*2)) ++row;
-                if (row==256) {
+                if (web_page_equal(p->words, base, width)) {
                     p->frame = web_frame;
                     return p->hd;
                 }

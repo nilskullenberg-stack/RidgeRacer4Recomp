@@ -64,10 +64,16 @@ with sync_playwright() as pw:
     }""")
     page.click('#capture')
     page.wait_for_selector("#capture:enabled", timeout=5000)
-    assert page.locator('#strip img').count() == 1, page.inner_text('#photoStatus')
+    # During play the launcher releases decoded images. The saved cover
+    # and thumbnail should only be decoded again on the next launch.
+    assert page.locator('#strip img').count() == 0
+    assert page.locator('#cover').get_attribute('src') is None
+    assert 'Cover saved' in page.inner_text('#photoStatus')
     page.evaluate("clearInterval(window.paintTimer)")
     page.reload()
     page.wait_for_selector('#cover', timeout=3000)
+    assert page.locator('#strip img').count() == 1
+    assert page.evaluate('document.getElementById("cover").naturalWidth > 0')
     page.click('#clearPhotos')
     assert page.locator('#cover').is_hidden()
     assert not errors, errors

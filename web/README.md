@@ -1,13 +1,31 @@
 # Play locally
 
-Web 3.0 supports the US single-track disc (SLUS-00797). Use desktop Chrome
+Web 3.1 supports the US single-track disc (SLUS-00797). Use desktop Chrome
 or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
 Use a fresh checkout so existing generated code and saves stay intact.
 
-## Web 3.0
+## Web 3.1
+
+Start a race, open **Graphics → Test resolution** and keep driving.
+For each scale the player discards a transition interval and collects five
+roughly one-second reports. It ignores hidden tabs and 24-bit movies. Opening
+a player menu cancels the test. Keep the scene comparable and avoid in-game
+menus. The test ends early if average speed falls below 80%.
+
+The recommendation uses the highest tested scale averaging at least 98.5%
+speed, with no sample below 97%, no recorded underruns or skipped presents,
+and no reported audio rate below 97%. When none passes, try 1×. **Use** sets
+a fixed scale. Otherwise the original settings return. **Download report**
+exports a local JSON file with the timing samples. No disc data is included.
+
+**Graphics → Advanced → Game volume** persists in this browser and ramps
+over one output buffer. At 100% the normal audio stream passes unchanged.
+The renderer compares HD cache rows in 64-byte groups on WebAssembly SIMD.
+
+## Adaptive resolution and telemetry
 
 - For 3× and 4×, **Graphics → Adaptive resolution** treats your selected
-  scale as a ceiling. After three slow reports it steps down one level, to
+  scale as a ceiling. After three slow reports (two below 70% speed) it steps down one level, to
   a minimum of 2×. A five-report cooldown and eight consecutive reports
   with enough headroom guard against repeated resizing. It pauses adjustment
   in menus opened with F2, during comparisons and during 24-bit movies.

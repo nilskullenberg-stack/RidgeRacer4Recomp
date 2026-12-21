@@ -49,7 +49,7 @@
 +#endif
      SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
      SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-@@ -2091,7 +2104,12 @@
+@@ -2091,8 +2104,28 @@
  }
 
 +static double web_last_pull, web_max_pull_gap;
@@ -61,7 +61,23 @@
 +        web_max_pull_gap = now - web_last_pull;
 +    web_last_pull = now;
      rab_pull(&s_drc, reinterpret_cast<int16_t*>(stream), frames);
++    // Ramp the stereo pair together over one callback. Leave the mixer,
++    // adaptive rate, and queue unchanged even when volume is zero.
++    static int previous = -1;
++    const int volume = EM_ASM_INT({ return Module['masterVolume'] ?? 100; });
++    if (previous < 0) previous = volume;
++    if (frames && (volume != 100 || previous != volume)) {
++        int16_t *out = reinterpret_cast<int16_t*>(stream);
++        const float step = (volume - previous) * .01f / frames;
++        for (int i = 0; i < frames; ++i) {
++            float gain = previous * .01f + step * (i + 1);
++            out[i*2] = (int16_t)(out[i*2] * gain);
++            out[i*2+1] = (int16_t)(out[i*2+1] * gain);
++        }
++        previous = volume;
++    }
      /* T3 tap in bridge mode: the exact device-rate bytes the host consumes.
+      * This callback is the tap's single writer while the bridge is active. */
 @@ -2601,4 +2619,11 @@
  }
 
