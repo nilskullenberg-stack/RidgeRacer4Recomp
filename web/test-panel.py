@@ -304,6 +304,41 @@ def check_panel(page):
         if (Module.requestedScale !== 4) throw Error('no recovery');
         Module.activeVideo('test', 4);
     }""")
+    # Run the live calibration protocol with simulated per-second Wasm reports.
+    page.click("#graphics")
+    page.click("#calibrate")
+    page.evaluate("""() => {
+        for(let scale=1;scale<=4;scale++) {
+            if(Module.videoScale() !== scale) throw Error('wrong trial scale');
+            Module.activeVideo('test',scale);
+            Module.sourceSize = [320,192,1,1];
+            for(let i=0;i<8;i++) Module.reportFrame(60,1,120,0,0,43,6,1,9,0);
+            if(Module.videoScale() !== scale) throw Error('movie counted');
+            Module.sourceSize = [320*scale,240*scale,scale,0];
+            for(let i=0;i<6;i++) Module.reportFrame(60,1,120,scale===4?5:0,0,43,6,1,9,0);
+            if(JSON.parse(localStorage['r4.graphics.v1']).scale!==4) throw Error('persisted trial');
+        }
+    }""")
+    assert "3×" in page.inner_text("#testResult")
+    assert page.evaluate("Module.videoScale()") == 4
+    with page.expect_download() as saved:
+        page.click("#exportTest")
+    import json
+    report = json.loads(saved.value.path().read_text())
+    assert [r['stable'] for r in report['rows']] == [True,True,True,False]
+    assert report['rows'][3]['missing'] == 25
+    page.click("#applyTest")
+    assert page.evaluate("Module.videoScale()") == 3
+    page.evaluate("Module.activeVideo('test',3)")
+    page.click("#calibrate")
+    page.click("#stopTest")
+    assert page.evaluate("Module.videoScale()") == 3
+    page.click("#maximum")
+    page.evaluate("Module.activeVideo('test',4)")
+    page.click("#advancedVideo > summary")
+    page.locator("#masterVolume").fill("35")
+    page.reload()
+    assert page.evaluate("Module.masterVolume") == 35
     page.click("#graphics")
     if not page.evaluate("document.getElementById('advancedVideo').open"):
         page.click("#advancedVideo > summary")
@@ -317,6 +352,7 @@ def check_panel(page):
     page.click("#advancedVideo > summary")
     page.click("#restoreVideo")
     assert page.locator("#raster").is_hidden()
+    assert page.evaluate("Module.masterVolume") == 100
     page.reload()
     assert page.evaluate("Module.videoScale()") == 1
     assert page.evaluate("Module.videoFlags") == 1

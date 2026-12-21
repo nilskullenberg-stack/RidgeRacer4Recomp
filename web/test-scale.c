@@ -12,6 +12,18 @@ int psx_ws_prim_in_backdrop(void) { return 0; }
 void gpu_vram_dirty_mark_row_impl(uint32_t y) { (void)y; }
 
 int main(void) {
+    // Include the last lane in every group, row boundaries and palette mask bits.
+    for (int w = 64; w <= 128; w *= 2) {
+        if (!web_page_equal(snapshot, pixels, w)) return 17;
+        for (int i = 0; i < w*256; i += 31) {
+            pixels[(i/w)*1024+i%w] = 0x8000;
+            if (web_page_equal(snapshot, pixels, w)) return 18;
+            pixels[(i/w)*1024+i%w] = 0;
+        }
+        snapshot[w*256-1] = 1;
+        if (web_page_equal(snapshot, pixels, w)) return 19;
+        snapshot[w*256-1] = 0;
+    }
     sw_renderer_init(pixels);
     const int sizes[] = {2, 3, 4, 1, 4, 2, 1};
     for (unsigned k = 0; k < sizeof(sizes)/sizeof(sizes[0]); ++k) {

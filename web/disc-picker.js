@@ -217,6 +217,11 @@ function showDiscPicker(retry, ready) {
   const levels = ['brightness', 'contrast', 'saturation'].map(byId);
   const color = byId('color');
   const showMeter = byId('showMeter');
+  const volume = byId('masterVolume');
+  if (volume) {
+    byId('volumeBox').hidden = false;
+    volume.oninput = () => updateVideo();
+  }
   const adaptiveAudio = byId('adaptiveAudio');
   const movieAssist = byId('movieAssist');
   const scanlines = byId('scanlines');
@@ -348,6 +353,106 @@ function showDiscPicker(retry, ready) {
   let runningScale, revision, previewTimer;
   // Keep the saved ceiling separate from the transient renderer scale.
   const autoScale = byId('autoScale');
+  // Compare live, foreground gameplay. Keep trial scales out of persistent settings.
+  const bench = byId('calibrate');
+  const stop = byId('stopTest');
+  let trial = null;
+  function requestTrialScale(size) {
+    Module['requestedScale'] = size;
+    Module['videoFlags'] = (trial.flags & 63) | (size > 1 && !filters[1].checked ? Number(lod.value) << 6 : 0);
+    trial.size = size;
+    trial.samples = [];
+    trial.warm = true;
+    stop.textContent = 'Testing ' + size + '× · Stop';
+  }
+  function endTest(message) {
+    const run = trial;
+    trial = null;
+    stop.hidden = true;
+    Module['requestedScale'] = run.original;
+    Module['videoFlags'] = run.flags;
+    low = high = 0;
+    settle = 5;
+    const rows = run.rows;
+    const pass = rows.filter(r => r.stable).pop();
+    const pick = pass ? pass.scale : 1;
+    const apply = byId('applyTest');
+    apply.hidden = !rows.length;
+    apply.textContent = 'Use ' + pick + '×';
+    apply.onclick = () => {
+      scale.value = String(pick);
+      autoScale.checked = false;
+      updateVideo();
+      apply.hidden = true;
+    };
+    byId('testResult').textContent = message || (pass ? 'Recommended scale · ' + pick + '×'
+      : 'No scale held full speed. Try 1× and check the expanded meter.');
+    byId('testRows').textContent = rows.map(r => r.scale + '×   ' + r.speed + '% speed   ' +
+      r.fps + ' FPS   ' + r.missing + ' ms gaps').join('\n');
+    const download = byId('exportTest');
+    download.hidden = !rows.length;
+    download.onclick = () => {
+      const a = document.createElement('a');
+      a.download = 'r4-benchmark.json';
+      a.href = URL.createObjectURL(new Blob([JSON.stringify({revision, flags:run.flags, rows}, null, 2)],
+        {type:'application/json'}));
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    };
+    updateVideo();
+  }
+  if (bench && stop) {
+    byId('benchmark').hidden = false;
+    bench.onclick = () => {
+      if (!runningScale || runningScale !== Module['requestedScale'] || trial) return;
+      trial = {original:runningScale, flags:Module['videoFlags'], rows:[]};
+      if (!Module['sourceSize']?.[3]) requestTrialScale(1);
+      else stop.textContent = 'Waiting for gameplay · Stop';
+      stop.hidden = false;
+      panel.close();
+    };
+    stop.onclick = () => {
+      if (trial) endTest('Stopped. Original settings restored.');
+      showPage('video');
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (trial && document.hidden) trial.warm = true;
+    });
+    Module['benchmarkFrame'] = (fps,speed,fill,missing,dropped,gap,work,draw,wait,skipped,interpreted,decode) => {
+      if (!trial) return false;
+      const s = Module['sourceSize'];
+      if (!trial.size && s && !s[3] && !document.hidden) requestTrialScale(1);
+      if (document.hidden || !s || s[3] || s[2] !== trial.size || runningScale !== trial.size ||
+          !Number.isFinite(speed + work + draw + fps + missing)) {
+        trial.warm = true;
+        stop.textContent = s?.[3] ? 'Waiting for gameplay · Stop' : 'Preparing ' + trial.size + '× · Stop';
+        return true;
+      }
+      if (trial.warm) {
+        trial.warm = false;
+        stop.textContent = 'Testing ' + trial.size + '× · Stop';
+        return true;
+      }
+      const samples = trial.samples;
+      samples.push({fps,speed,queueMs:fill,underrunMs:missing,droppedMs:dropped,maxGapMs:gap,
+        workMs:work,drawMs:draw,waitMs:wait,skipped,interpreted,decodeMs:decode,
+        p95Ms:Module['frameP95'],audioRate:Module['audioRate']});
+      stop.textContent = 'Testing ' + trial.size + '× · ' + samples.length + '/5 · Stop';
+      if (samples.length < 5) return true;
+      const sum = key => samples.reduce((n,r) => n + r[key], 0);
+      const stable = samples.every(r => r.speed >= .97 && r.underrunMs === 0 && !r.skipped &&
+        (!r.audioRate || r.audioRate >= .97)) && sum('speed') >= 4.925;
+      trial.rows.push({scale:trial.size, fps:+(sum('fps')/5).toFixed(1),
+        speed:Math.round(sum('speed')*20),missing:+sum('underrunMs').toFixed(1),stable,samples});
+      if (trial.size < 4 && sum('speed') >= 4) requestTrialScale(trial.size+1);
+      else {
+        endTest();
+        showPage('video');
+        byId('benchmark').scrollIntoView({block:'nearest'});
+      }
+      return true;
+    };
+  }
   let ceiling, dynamic, low = 0, high = 0, settle = 0;
   if (autoScale) {
     byId('adaptiveBox').hidden = false;
@@ -363,7 +468,8 @@ function showDiscPicker(retry, ready) {
       // One sample per second. Avoid reallocating for brief stalls, and
       // require enough headroom for the larger pixel count before upgrading.
       const cost = work + draw;
-      low = speed < .94 && cost > 15 ? low + 1 : 0;
+      // React to two severe misses but ignore one isolated stall.
+      low = speed < .94 && cost > 15 ? low + (speed < .70 ? 1.5 : 1) : 0;
       high = !skipped && speed >= .99 &&
         cost * ((runningScale + 1) / runningScale) ** 2 < 15 ? high + 1 : 0;
       const next = low >= 3 ? Math.max(2, runningScale - 1) :
@@ -377,6 +483,7 @@ function showDiscPicker(retry, ready) {
   }
   Module['liveVideo'] = true;
   function setVideo(value) {
+    if (volume) volume.value = Number.isFinite(value.volume) ? value.volume : 100;
     lod.value = [1,2,3].includes(value.lod) ? String(value.lod) : "0";
     if (autoScale) autoScale.checked = value.autoScale === true;
     scale.value = [2, 3, 4].includes(value.scale) ? String(value.scale) : '1';
@@ -391,6 +498,8 @@ function showDiscPicker(retry, ready) {
     filters.forEach((el, i) => { el.checked = !!(bits & (1 << i)); });
   }
   function updateVideo(failed = false) {
+    Module['masterVolume'] = volume ? Number(volume.value) : 100;
+    if (volume) volume.nextElementSibling.value = volume.value + '%';
     const size = Number(scale.value);
     const flags = filters.reduce((bits, el, i) => bits | (Number(el.checked) << i), 0);
     const detail = Number(lod.value);
@@ -416,7 +525,7 @@ function showDiscPicker(retry, ready) {
     canvas.classList.toggle('edge', edge.checked);
     canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
     const tone = {standard: '', vivid: 'contrast(1.08) saturate(1.2)', soft: 'contrast(.94) saturate(.85)'};
-    const values = {scale: size, autoScale: !!autoScale?.checked, lod: detail, flags, edge: edge.checked, color: color.value,
+    const values = {scale: size, volume: Module['masterVolume'], autoScale: !!autoScale?.checked, lod: detail, flags, edge: edge.checked, color: color.value,
       showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked, movieAssist: movieAssist.checked, scanlines: scanlines.checked};
     const picture = [tone[color.value]];
     for (const el of levels) {
@@ -433,6 +542,7 @@ function showDiscPicker(retry, ready) {
     for (const [id, [factor, bits, smooth]] of Object.entries(presets)) {
       byId(id).setAttribute('aria-pressed', size === factor && flags === bits && smooth === edge.checked);
     }
+    if (bench) bench.disabled = !runningScale || runningScale !== Module['requestedScale'];
     const pending = runningScale && runningScale !== Module['requestedScale'];
     byId('compare').disabled = !runningScale || !!pending || size === 1;
     byId('cost').textContent = size === 1 ? 'Original 3D resolution' : size * size + '× as many 3D pixels';
@@ -466,6 +576,8 @@ function showDiscPicker(retry, ready) {
     revision = build;
     runningScale = actualScale;
     const failed = actualScale !== Module['requestedScale'];
+    if (trial && !failed) return;
+    if (trial) endTest('Test stopped. The requested resolution was unavailable.');
     if (failed && autoScale) autoScale.checked = false;
     if (failed) scale.value = String(actualScale);
     updateVideo(failed);
@@ -497,6 +609,7 @@ function showDiscPicker(retry, ready) {
   updateVideo();
 
   function showPage(page) {
+    if (trial) endTest("Stopped. Original settings restored.");
     pending = -1;
     for (const name of ['state', 'key', 'video']) {
       byId(name + 'Page').hidden = page !== name;

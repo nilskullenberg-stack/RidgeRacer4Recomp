@@ -85,6 +85,10 @@ footer a:hover,footer button:hover:not(:disabled),.import:hover { background:non
 #strip button[aria-pressed=true] { border-color:black }
 #photoStatus:not(:empty),#preview { position:absolute; bottom:76px; left:50%; transform:translateX(-50%);
   background:#111; padding:10px 16px; font-size:14px; border-radius:4px; pointer-events:none; z-index:4 }
+#stopTest { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); z-index:3; background:var(--gold); color:var(--ink) }
+#benchmark { margin:14px 0; padding:14px; background:#101010; border-left:3px solid var(--gold) }
+#testRows { font:12px/1.7 monospace; white-space:pre-wrap }
+#benchmark button { margin:4px 4px 0 0 }
 #preview { font-weight:750; color:var(--gold) }
 h2 { font-size:32px; line-height:1.1; letter-spacing:-.045em; margin:22px 0 16px }
 p,#notice,small { color:var(--muted) }
@@ -235,6 +239,7 @@ main:fullscreen #quick { display:block }
 </header>
 <main id="stage"><canvas id="canvas" tabindex="0" width="640" height="480"></canvas>
 <div id="raster" aria-hidden="true" hidden></div>
+<button hidden id="stopTest">Stop test</button>
 <div id="preview" role="status" hidden></div>
 <div id="launch">
   <div class="garage">
@@ -308,6 +313,13 @@ main:fullscreen #quick { display:block }
 <label><input id="autoScale" type="checkbox"> Adaptive resolution <small id="autoStatus"></small></label>
 <p>Let Ultra and Maximum step down to 2× during sustained slowdowns. The selected preset sets the ceiling. Movies keep their original detail.</p>
 </div>
+<div id="benchmark" hidden>
+<strong>Race benchmark</strong>
+<p>Drive on the same track for about 25 seconds. The test tries 1× through 4× and stops early below 80% speed. Opening a menu ends the test.</p>
+<b id="testResult" role="status"></b><pre id="testRows"></pre>
+<button id="calibrate" disabled>Test resolution</button>
+<button id="applyTest" hidden></button><button id="exportTest" hidden>Download report</button>
+</div>
 <details id="advancedVideo">
 <summary>Advanced</summary>
 <h3>More presets</h3>
@@ -335,6 +347,7 @@ main:fullscreen #quick { display:block }
 <label class="v2">Saturation<input id="saturation" type="range" min="0" max="150" step="5" value="100"><output>100%</output></label>
 <label class="v2"><input id="scanlines" type="checkbox"> CRT scanlines</label>
 <h3>Motion &amp; audio</h3>
+<label id="volumeBox" hidden>Game volume<input id="masterVolume" type="range" min="0" max="100" value="100"><output>100%</output></label>
 <label><input id="allFrames" type="checkbox"> Present every frame · target 59.94 Hz</label>
 <label><input id="blend" type="checkbox"> Blend repeated frames</label>
 <p>Leave both off to allow adaptive skipping and avoid motion trails.</p>
@@ -469,7 +482,12 @@ var Module = {
       const output = document.getElementById('sourceInfo');
       if (output.textContent !== info) output.textContent = info;
     }
-    Module['tuneResolution']?.(speed, work, draw, skipped, source);
+    const testing = Module['benchmarkFrame']?.(fps,speed,fill,missing,dropped,gap,work,draw,wait,skipped,interpreted,decode);
+    if (testing) {
+      reducing = false;
+      slow = 0;
+    }
+    if (!testing) Module['tuneResolution']?.(speed, work, draw, skipped, source);
     const visible = document.getElementById('showMeter').checked;
     if (meter.hidden === visible) meter.hidden = !visible;
     if (visible) {
@@ -481,7 +499,7 @@ var Module = {
     } else if (meter.textContent) {
       meter.textContent = '';
     }
-    return Number(adjustPresentation(speed, work, draw, wait, skipped));
+    return testing ? 0 : Number(adjustPresentation(speed, work, draw, wait, skipped));
   };
   const canvas = Module.canvas;
   const stage = document.getElementById('stage');
