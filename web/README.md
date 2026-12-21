@@ -1,8 +1,24 @@
 # Play locally
 
-Web 3.1 supports the US single-track disc (SLUS-00797). Use desktop Chrome
+Web 3.2 supports the US single-track disc (SLUS-00797). Use desktop Chrome
 or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
 Use a fresh checkout so existing generated code and saves stay intact.
+
+## Web 3.2 · Audio
+
+In **Graphics → Advanced → Motion & audio**, enable **Adapt audio to slow
+frames**, then **Keep pitch during slowdowns**. The second option is off by
+default. Both choices persist in this browser. The expanded meter shows
+**Stretch** while the most recent callback used time stretching. Downloaded
+benchmark reports include the same flag. The rate still measures how quickly
+the queue is consumed, even when the music stays close to its original pitch.
+
+The browser bridge uses waveform-similarity overlap-add on 2,048-frame
+stereo callbacks. Both channels use the same offset. The previous overlap
+fades into the normal stream when playback recovers. At steady full speed,
+there is no search or copying. Other callback sizes use the original resampler.
+The algorithm can repeat transients or sound grainy at low speeds. Turn off
+**Keep pitch** to return to variable pitch while retaining adaptive buffering.
 
 ## Web 3.1
 
@@ -430,7 +446,7 @@ Drop one CUE and all of its BIN tracks onto the launch card or use **Choose
 disc files**. The picker matches filenames without regard to case and stages them
 with the spelling used in the CUE.
 
-Enable **Slow audio when the queue runs low** to trade pitch for fewer gaps
+Enable **Adapt audio to slow frames** to reduce gaps
 when simulation falls behind. Playback returns to normal as the buffer fills.
 New profiles enable this by default. Saved preferences still apply. It cannot recover lost simulation time or
 cover a long stall in the browser's audio callback.
@@ -475,6 +491,8 @@ cc -O3 -DPSX_ENABLE_BLOCK_CYCLES=1 -DPSX_NO_DEBUG_TOOLS=1 \
 build/web/test-cpu
 cc -O3 -Ibuild/web/web-runtime/src web/test-audio.c -lm -o build/web/test-audio
 build/web/test-audio
+cc -O3 -Ibuild/web/web-runtime/src web/test-pitch.c -lm -o build/web/test-pitch
+build/web/test-pitch
 cc -O3 -DPSX_ENABLE_BLOCK_CYCLES=1 -DPSX_NO_DEBUG_TOOLS=1 \
     -Ipsxrecomp/runtime/include -Ibuild/web/web-runtime/src -Ipsxrecomp/runtime/src \
     -ffunction-sections -fdata-sections web/test-scale.c \

@@ -111,7 +111,7 @@
 +#endif
  }
 
-@@ -5301,5 +5337,42 @@
+@@ -5301,5 +5337,43 @@
  static void netplay_hold_last_present_tick(void);
 
 +extern "C" void web_scanout15(const GpuDisplayInfo*, uint32_t*, uint32_t, uint32_t);
@@ -132,6 +132,7 @@
 +    web_detail_frame((settings >> 6) & 3, settings & 2048);
 +    web_every_frame = (settings & 8) != 0;
 +    s_drc.elastic = (settings & 16) != 0;
++    s_drc.preserve_pitch = (settings & 8192) != 0;
 +    web_compare = (settings & 32) != 0;
 +    settings &= 15;
 +    static int previous = -1;
@@ -265,7 +266,7 @@
 +            web_last_nearest = want_nearest;
          }
      }
-@@ -7529,5 +7622,194 @@
+@@ -7529,5 +7622,195 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -389,8 +390,9 @@
 +        Module['movieStall'] = $4;
 +        Module['frameP95'] = $5;
 +        Module['audioRate'] = $6;
++        Module['stretchActive'] = !!$7;
 +    }, web_source_w, web_source_h, web_active_scale, web_movie, stall, p95,
-+       s_drc_ready ? s_drc.playback_rate : 0.0);
++       s_drc_ready ? s_drc.playback_rate : 0.0, s_drc_ready && s_drc.has_tail);
 +    web_reduce_presents = EM_ASM_INT({
 +        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 +    }, web_presents * 1000.0 / elapsed, speed, fill, missing, dropped,
@@ -415,9 +417,9 @@
 +            psx_frontend_on_savestate_notify(request < 0, slot, 0);
 +    }
 +    const int video = EM_ASM_INT({
-+        const reload = Module['reloadPack'];
++        const options = (Module['reloadPack'] ? 2048 : 0) | (Module['preservePitch'] ? 8192 : 0);
 +        Module['reloadPack'] = false;
-+        return (Module['movieAssist'] ? 4096 : 0) | (reload ? 2048 : 0) | Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0) |
++        return (Module['movieAssist'] ? 4096 : 0) | options | Module['videoFlags'] | (Module['adaptiveAudio'] ? 16 : 0) |
 +               (Module['compareNative'] ? 32 : 0) | (Module['requestedScale'] << 8);
 +    });
 +    web_apply_filters(video);
@@ -1432,33 +1434,44 @@
  #endif /* FRAME_PACING_PURE_ONLY */
 --- a/src/recomp_audio_drc.h
 +++ b/src/recomp_audio_drc.h
-@@ -75,4 +75,6 @@
+@@ -75,4 +75,9 @@
 
      /* controller */
 +    int elastic;            /* optional slow playback on a depleted queue */
 +    double playback_rate;
++    int preserve_pitch;
++    int has_tail;
++    int16_t stretch_buffer[4096], stretch_tail[256];
      double cur_step;        /* current source frames consumed per output frame */
      double err_lp;          /* low-passed normalized error                     */
-@@ -219,4 +221,5 @@
+@@ -219,4 +224,5 @@
       * computed and the cursor would never advance. */
      b->out_pos  = (double)(b->half - 1);
 +    b->playback_rate = 1.0;
      b->cur_step = cfg->source_rate / cfg->host_rate;
      b->err_lp   = 0.0;
-@@ -247,4 +250,5 @@
+@@ -246,4 +252,5 @@
+     double fill = (double)b->in_count - b->out_pos;
      const double cap_lim = (double)(b->cap - 1);
 +    int64_t w = (int64_t)(b->in_count % (uint64_t)b->cap);
      for (int f = 0; f < frames; ++f) {
          if (fill >= cap_lim) {
-             /* Overflow emergency: producer outran consumer past the ring. Drop the
-@@ -257,5 +261,5 @@
+@@ -255,6 +262,6 @@
+             fill -= 1.0;
+         }
 -        int64_t w = (int64_t)(b->in_count % (uint64_t)b->cap);
          float *slot = b->ring + w * ch;
 +        if (++w == b->cap) w = 0;
          for (int c = 0; c < ch; ++c)
              slot[c] = (float)in[f * ch + c] * (1.0f / 32768.0f);
-         b->in_count++;
-@@ -321,5 +325,26 @@
+@@ -316,4 +323,6 @@
+ }
+
++#include "stretch.h"
++
+ void rab_pull(rab_bridge *b, int16_t *out, int frames) {
+     int ch = b->cfg.channels;
+@@ -321,5 +330,39 @@
 
      double gstep = 1.0 / (b->cfg.host_rate * 0.003); /* ~3ms fade in/out */
 -    double step  = b->cur_step;
@@ -1480,13 +1493,26 @@
 +    }
 +    double delta = frames > 0 ? (target - rate) / frames : 0.0;
 +    b->playback_rate = target;
++    // Consume the same source budget as the linear ramp (within one sample).
++    // Resample at normal pitch first. Skip all copying at full speed.
++    int16_t *destination = out;
++    if (b->elastic && b->preserve_pitch && b->primed && ch == 2 && frames == 2048) {
++        double input_frames = frames * (rate + target) * .5 - (target - rate) * .5;
++        int budget = (int)floor(input_frames * (1.0 + b->corr) + .5);
++        if (input_frames < frames - 1 && budget >= 640 && budget < frames) {
++            out = b->stretch_buffer;
++            frames = budget;
++            rate = 1.0 / (1.0 + b->corr);
++            delta = 0;
++        }
++    }
 +    // Advance the ring origin only at wraps. A callback usually consumes
 +    // thousands of samples from the same revolution of the source ring.
 +    int64_t first = (int64_t)b->out_pos - b->half + 1;
 +    int64_t origin = first - first % b->cap;
 
      for (int f = 0; f < frames; ++f) {
-@@ -335,7 +360,19 @@
+@@ -335,7 +378,19 @@
              if (phase >= b->cfg.phases) phase = b->cfg.phases - 1;
              const float *cz = b->coeffs + (size_t)phase * b->cfg.taps;
 -            for (int k = 0; k < b->cfg.taps; ++k) {
@@ -1509,19 +1535,32 @@
 +                if (++pos == (size_t)b->cap) pos = 0;
                  float w = cz[k];
                  s[0] += w * sl[0];
-@@ -344,5 +374,5 @@
+@@ -344,5 +399,5 @@
              b->last_out[0] = s[0];
              if (ch == 2) b->last_out[1] = s[1];
 -            b->out_pos += step;             /* advance only when we consumed */
 +            b->out_pos += b->cur_step * rate;             /* advance only when we consumed */
          } else {
              /* underrun / not yet primed: hold last sample, let gain fade it out */
-@@ -353,4 +383,5 @@
+@@ -353,4 +408,5 @@
          }
 
 +        rate += delta;
          /* smooth gate: fade toward 1 when delivering real audio, toward 0 else */
          double target_gain = have ? 1.0 : 0.0;
+@@ -368,4 +424,12 @@
+         }
+     }
++    if (out != destination) {
++        web_stretch(destination, out, frames, b->stretch_tail, b->has_tail);
++        b->has_tail = 1;
++        frames = 2048;
++    } else if (b->has_tail && frames > 0) {
++        if (frames >= 128 && ch == 2) web_fade(out, b->stretch_tail, out);
++        b->has_tail = 0;
++    }
+     b->stats.pulled_frames += (uint64_t)frames;
+ }
 --- a/src/host_time.c
 +++ b/src/host_time.c
 @@ -10,4 +10,7 @@
