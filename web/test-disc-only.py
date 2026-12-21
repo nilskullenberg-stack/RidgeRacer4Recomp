@@ -58,6 +58,12 @@ def write_test_disc(folder, workload=None):
             0x1449ffff, 0,
         ])
     if workload == 'compare':
+        # SW patches the immediately following trap into addiu v0,zero,1.
+        # A stale fetch or missing store traps before the green frame.
+        target = entry + (len(code) + 6) * 4
+        code.extend([0x3c0a0000 | (target >> 16), 0x354a0000 | (target & 65535),
+                     0x3c092402, 0x35290001, 0x24020000, 0xad490000,
+                     0x1000ffff, 0x1040ffff, 0])
         # -1 < 65536 only when signed. 65536 < sign-extended -1 only
         # when unsigned. Trap before the green frame on a wrong result.
         code.extend([0x2402ffff, 0x3c030001, 0x0043202a, 0x1080ffff, 0,

@@ -680,6 +680,34 @@
 +#endif
  extern CPUState *debug_cpu_ptr;
  extern uint32_t g_debug_last_store_pc;
+@@ -1585,2 +1599,27 @@
++#if defined(R4_DISC_ONLY) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM)
++// An ordinary store to unobserved application RAM has no device side
++// effects. Reject anything that needs the general write barrier before
++// committing the instruction's cycle. The caller checked alignment and RAM.
++int web_plain_store_allowed(uint32_t addr) {
++    extern void (*g_overlay_flush_pending_cycles)(void);
++    uint32_t phys = psx_phys_addr(addr);
++    if (addr >= 0xc0000000u || phys < DIRTY_RAM_KERNEL_TRACK_BYTES ||
++        phys >= RAM_SIZE || phys == D44_PHYS || g_overlay_flush_pending_cycles ||
++        (sr_ptr && (*sr_ptr & 0x10000u)) ||
++        (text_ref_image && phys >= text_ref_lo && phys < text_ref_hi)) return 0;
++    uint32_t pg = phys >> DIRTY_RAM_PAGE_SHIFT;
++    return !(((g_dirty_ram_exec_page_bitmap[pg >> 5] | overlay_watch_bitmap[pg >> 5])
++              >> (pg & 31u)) & 1u);
++}
++
++void web_plain_store(uint32_t addr, uint32_t val) {
++    uint32_t phys = psx_phys_addr(addr);
++    ++g_guest_store_count;
++    parity_trace_note_write(phys, 4, effective_store_pc());
++    card_data_writes_check(phys, val, 4);
++    memcpy(ram + phys, &val, 4);
++}
++#endif
++
+ static void psx_write_word_raw(uint32_t addr, uint32_t val);
+ void psx_write_word(uint32_t addr, uint32_t val) {
 @@ -1619,6 +1633,6 @@
       * BIOS card write routine, so stale mirror bytes at 0 corrupt the sector 63
       * management write and leave the load menu stuck checking the card. */
@@ -1257,7 +1285,7 @@
 +#endif
          g_dirty_safe_resume_pc = committed_pc;
          g_cosim_dirty_pump_site = site;
-@@ -1380,4 +1380,50 @@
+@@ -1380,4 +1380,54 @@
  static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                              uint32_t *next_pc_out);
 +
@@ -1267,11 +1295,18 @@
 +static void exec_delay_slot(CPUState *cpu, uint32_t pc);
 +static inline uint32_t web_dep_mask(uint32_t pc, uint32_t insn);
 +static inline __attribute__((always_inline)) int web_step(
-+        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t *next_pc_out) {
++        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t *next_pc_out,
++        uint32_t stop, unsigned budget, unsigned *extra) {
 +    // Optional movie wait states. Use the normal device scheduler, even
 +    // when a deadline falls inside the additional cycles.
 +    if (web_movie_stall && !g_ls_replay_active && !g_precise_mode)
 +        psx_advance_cycles(web_movie_stall);
++    const unsigned count = web_run_linear(cpu, pc, insn, stop, web_movie_stall ? 1 : budget);
++    if (count) {
++        if (extra) *extra = count - 1;
++        *next_pc_out = pc + 4 * count;
++        return 0;
++    }
 +    // Route only aligned guest RAM through the same timed load and
 +    // write barrier as the decoder. Leave BIOS delay slots, MMIO,
 +    // address exceptions and widescreen substitutions to the full path.
@@ -1298,13 +1333,10 @@
 +            return 0;
 +        }
 +    }
-+    if (!web_try_alu(cpu, pc, insn))
-+        return exec_one_fetched(cpu, pc, insn, next_pc_out);
-+    *next_pc_out = pc + 4;
-+    return 0;
++    return exec_one_fetched(cpu, pc, insn, next_pc_out);
 +}
 +#else
-+#define web_step exec_one_fetched
++#define web_step(cpu, pc, insn, next, stop, budget, extra) exec_one_fetched(cpu, pc, insn, next)
 +#endif
  static int exec_one(CPUState *cpu, uint32_t pc, uint32_t *next_pc_out) {
      return exec_one_fetched(cpu, pc, fetch_word(pc & 0x1FFFFFFFu), next_pc_out);
@@ -1312,7 +1344,7 @@
      }
      uint32_t dummy_next = 0;
 -    (void)exec_one_fetched(cpu, pc, insn, &dummy_next);
-+    (void)web_step(cpu, pc, insn, &dummy_next);
++    (void)web_step(cpu, pc, insn, &dummy_next, 0, 1, NULL);
      g_dirty_ram_insns_run++;
      /* CYCLE MODEL: the delay-slot instruction is a real retired R3000A instruction
 @@ -1496,4 +1509,18 @@
@@ -1351,7 +1383,7 @@
 +#endif
      if (pc_entry) pc_entry->hits++;
      {
-@@ -3005,5 +3036,42 @@
+@@ -3005,5 +3036,52 @@
  #endif
          cosim_exec_one_begin();
 -        int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
@@ -1383,15 +1415,25 @@
 +                transferred = interp_exception(cpu, 4, dest, pc);
 +            } else {
 +                // Only a non-transferring ALU instruction can succeed here.
-+                if (!web_movie_stall && web_try_alu(cpu, pc + 4, fetch_word((pc + 4) & 0x1fffffffu)))
++                if (!web_movie_stall && web_alu_slot(cpu, pc + 4, fetch_word((pc + 4) & 0x1fffffffu)))
 +                    ++g_dirty_ram_insns_run;
 +                else exec_delay_slot(cpu, pc + 4);
 +                cpu->pc = dest;
 +                transferred = 1;
 +            }
-+        } else transferred = web_step(cpu, pc, insn, &next_pc);
++        } else {
++            unsigned extra = 0, budget = 1;
++#ifndef PSX_HAS_GAME_DISPATCH
++            if (current_page_dirty && !(pc & 3u))
++                budget = MAX_INSNS_PER_DISPATCH - i;
++#endif
++            transferred = web_step(cpu, pc, insn, &next_pc, stop_addr, budget, &extra);
++            i += extra;
++            insns_executed += extra;
++            g_dirty_ram_insns_run += extra;
++        }
 +#else
-+        int transferred = web_step(cpu, pc, insn, &next_pc);
++        int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
 +#endif
  #ifndef PSX_NO_DEBUG_TOOLS
          /* Armed iff the window is NON-EMPTY, same as the callret ring: a `lo`

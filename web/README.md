@@ -252,9 +252,10 @@ test loops over cached loads, stores and integer operations. The calls test
 stresses jumps, conditional branches and returns. The compare test checks
 signed and unsigned bounds before drawing, including sign extension of
 the SLTIU immediate. It then accumulates comparison results for a changing
-counter. The branches test alternates
-between two distinct targets without stores and requires full instruction
-retirement. The poll test repeatedly checks a stable word and requires
+counter. A store replaces the following trap before execution to check that
+the interpreter fetches modified code. The branches test alternates between
+two distinct targets without stores and requires full instruction retirement.
+The poll test repeatedly checks a stable word and requires
 idle skipping to activate. The quads test submits
 textured draw packets between bounded memory loops and checks the result
 in the browser. Use `--scale 1` through `--scale 4` to isolate internal
@@ -504,6 +505,11 @@ emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -DPSX_ENABLE_BLOCK_CYCLES=1 \
 node build/web/test-interp.js
 emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -DPSX_ENABLE_BLOCK_CYCLES=1 \
     -DPSX_NO_DEBUG_TOOLS=1 -DR4_DISC_ONLY=1 -Ipsxrecomp/runtime/include \
+    -Ibuild/web/web-runtime/src -Ipsxrecomp/runtime/src web/test-stores.c \
+    -o build/web/test-stores.js
+node build/web/test-stores.js
+emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -DPSX_ENABLE_BLOCK_CYCLES=1 \
+    -DPSX_NO_DEBUG_TOOLS=1 -DR4_DISC_ONLY=1 -Ipsxrecomp/runtime/include \
     -Ibuild/web/web-runtime/src -Ipsxrecomp/runtime/src web/test-edges.c \
     -o build/web/test-edges.js
 node build/web/test-edges.js
@@ -518,8 +524,20 @@ through the original handler so queued save requests remain visible.
 For aligned RAM word loads, the interpreter can reserve the maximum eight
 cycles in the current batch and charge only the cycles actually consumed.
 When the charge might reach a device deadline, it uses the original timed
-load instead. Word stores still use the normal write callback. The test
-checks all base and destination register pairs against the framework.
+load instead. The test checks all base and destination register pairs
+against the framework.
+
+The disc interpreter groups consecutive integer operations and ordinary
+aligned RAM accesses within a page. It still checks each instruction's
+cache tag, timing and register dependencies. It fetches the next word
+after committing a store, so changes to code take effect immediately.
+Branches, return addresses and device deadlines end a run. Delay slots and
+movie wait states limit it to one instruction.
+
+The short store path requires the standard memory callback and an ordinary
+application RAM address. Kernel memory, cache isolation, watched pages,
+text guards and custom handlers use the normal write callback. The store
+test checks mirrored addresses, observer calls and fallback conditions.
 
 When a RAM load leaves cycles pending, a subsequent integer operation
 can still use the fast path. An absorbed instruction leaves the batch
