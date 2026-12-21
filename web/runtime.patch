@@ -569,6 +569,33 @@
 +}
 
  uint32_t psx_last_irq_check_pc(void) { return s_last_interrupt_check_pc; }
+@@ -1054,4 +1054,26 @@
+ static uint64_t s_irq_path_fast_none;
+ static uint64_t s_irq_path_eval;
++
++// Retire an ordinary RAM branch without entering the suspendable IRQ path.
++// Leave cycle publication, pending interrupts, repeated polls and every
++// possible host maintenance boundary to the original handler.
++int web_try_quiet_edge(CPUState *cpu, uint32_t pc) {
++    extern int g_ls_suppress_record;
++    extern int web_idle_new_candidate(uint32_t);
++    if (!pc || g_psx_cyc_batch || g_psx_cyc_local_acc || in_exception ||
++        s_defer_switch_pending || (i_stat & i_mask) ||
++        (cpu->cop0[COP0_CAUSE] & cpu->cop0[COP0_SR] & 0x0300u) ||
++        (s_fast_maintenance & 63u) == 63u || g_ls_suppress_record ||
++        g_idle_skip_enabled < 0) return 0;
++    if (g_idle_skip_enabled) {
++        if (!web_idle_new_candidate(pc)) return 0;
++        s_last_interrupt_check_pc = pc;
++        s_last_interrupt_check_cycle = psx_cycle_count;
++    }
++    ++s_irq_path_entry;
++    ++s_irq_path_fast_none;
++    ++s_fast_maintenance;
++    return 1;
++}
+
+ void psx_interrupt_check_path_diag(uint64_t *entry, uint64_t *fast_sr,
 @@ -1090,9 +1097,18 @@
  }
 
@@ -1220,6 +1247,16 @@
 +#endif
      uint32_t phys = pc & 0x1FFFFFFFu;
      if (phys < 2u * 1024u * 1024u && (phys & 3u) == 0u) {
+@@ -874,4 +874,9 @@
+     s_last_dirty_irq_pump_insns = g_dirty_ram_insns_run;
+     if (!psx_interrupts_checked_at_current_cycle(committed_pc)) {
++#if defined(R4_DISC_ONLY) && !defined(PSX_COSIM) && !defined(PSX_HAS_RECOMP_NET)
++        extern int web_try_quiet_edge(CPUState *, uint32_t);
++        if (site == 1 && cpu->pc == committed_pc && !g_psx_call_bail &&
++            web_try_quiet_edge(cpu, committed_pc)) return 0;
++#endif
+         g_dirty_safe_resume_pc = committed_pc;
+         g_cosim_dirty_pump_site = site;
 @@ -1380,4 +1380,50 @@
  static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                              uint32_t *next_pc_out);
@@ -1659,6 +1696,28 @@
  }
 --- a/src/psx_cycles.c
 +++ b/src/psx_cycles.c
+@@ -446,4 +446,21 @@
+ int psx_idle_skip_is_enabled(void) { return idle_skip_on(); }
+
++// A changed target or a store rules out an idle loop. Record only
++// what the next observation needs to start a new candidate. The normal
++// detector initializes cycle and streak state when it takes a snapshot.
++int web_idle_new_candidate(uint32_t pc) {
++    extern int g_psx_call_bail, g_precise_mode, g_ls_mode;
++    extern uint64_t g_guest_store_count, g_mmio_access_count;
++    if (g_ls_replay_active || !idle_skip_on() || g_idle_note_suppress) return 1;
++    if (g_psx_call_bail || g_precise_mode || g_ls_mode) return 0;
++    if (pc == s_idle_pc && g_guest_store_count == s_idle_last_stores &&
++        g_mmio_access_count == s_idle_last_mmio) return 0;
++    s_idle_pc = pc;
++    s_idle_have_snap = 0;
++    s_idle_last_stores = g_guest_store_count;
++    s_idle_last_mmio = g_mmio_access_count;
++    return 1;
++}
++
+ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
+ #ifdef PSX_COSIM
 @@ -482,10 +482,7 @@
          int32_t progress_delta = changed_count == 1
              ? (int32_t)(cpu->gpr[changed] - s_idle_gpr[changed]) : 0;
