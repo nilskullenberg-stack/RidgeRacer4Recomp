@@ -488,6 +488,12 @@ emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -DPSX_ENABLE_BLOCK_CYCLES=1 \
 node build/web/test-interp.js
 ```
 
+For aligned RAM word loads, the interpreter can reserve the maximum eight
+cycles in the current batch and charge only the cycles actually consumed.
+When the charge might reach a device deadline, it uses the original timed
+load instead. Word stores still use the normal write callback. The test
+checks all base and destination register pairs against the framework.
+
 When a RAM load leaves cycles pending, a subsequent integer operation
 can still use the fast path. An absorbed instruction leaves the batch
 pending. A charged instruction publishes it only when the combined cost

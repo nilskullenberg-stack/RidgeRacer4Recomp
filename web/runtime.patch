@@ -1220,7 +1220,7 @@
 +#endif
      uint32_t phys = pc & 0x1FFFFFFFu;
      if (phys < 2u * 1024u * 1024u && (phys & 3u) == 0u) {
-@@ -1380,4 +1380,49 @@
+@@ -1380,4 +1380,50 @@
  static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                              uint32_t *next_pc_out);
 +
@@ -1250,10 +1250,11 @@
 +            *next_pc_out = pc + 4;
 +            psx_icache_fetch_interp(cpu, pc);
 +            if (op == 0x23) {
++                if (web_try_load(cpu, addr, rs, rt)) return 0;
 +                cpu->gpr[rt] = psx_cyc_load_word(cpu, addr, rt, 1u << rs);
 +                cpu->gpr[0] = 0;
 +            } else {
-+                interp_cyc_step(cpu, web_dep_mask(pc, insn));
++                interp_cyc_step(cpu, (1u << rs) | (1u << rt));
 +                g_debug_last_store_pc = pc;
 +                cpu->write_word(addr, cpu->gpr[rt]);
 +            }
