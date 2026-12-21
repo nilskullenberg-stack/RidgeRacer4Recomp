@@ -223,6 +223,11 @@ function showDiscPicker(retry, ready) {
     volume.oninput = () => updateVideo();
   }
   const adaptiveAudio = byId('adaptiveAudio');
+  const pitch = byId('preservePitch');
+  if (pitch) {
+    byId('pitchBox').hidden = false;
+    pitch.onchange = () => updateVideo();
+  }
   const movieAssist = byId('movieAssist');
   const scanlines = byId('scanlines');
   // Scale, SDL filter flags, browser-only smoothing. Picture and audio are
@@ -436,7 +441,7 @@ function showDiscPicker(retry, ready) {
       const samples = trial.samples;
       samples.push({fps,speed,queueMs:fill,underrunMs:missing,droppedMs:dropped,maxGapMs:gap,
         workMs:work,drawMs:draw,waitMs:wait,skipped,interpreted,decodeMs:decode,
-        p95Ms:Module['frameP95'],audioRate:Module['audioRate']});
+        p95Ms:Module['frameP95'],audioRate:Module['audioRate'],stretch:!!Module['stretchActive']});
       stop.textContent = 'Testing ' + trial.size + '× · ' + samples.length + '/5 · Stop';
       if (samples.length < 5) return true;
       const sum = key => samples.reduce((n,r) => n + r[key], 0);
@@ -491,6 +496,7 @@ function showDiscPicker(retry, ready) {
     color.value = ['soft', 'vivid'].includes(value.color) ? value.color : 'standard';
     showMeter.checked = value.showMeter !== false;
     adaptiveAudio.checked = value.adaptiveAudio !== false;
+    if (pitch) pitch.checked = value.preservePitch === true;
     movieAssist.checked = value.movieAssist !== false;
     scanlines.checked = value.scanlines === true;
     edge.checked = value.edge === true;
@@ -520,13 +526,15 @@ function showDiscPicker(retry, ready) {
     }
     Module['movieAssist'] = movieAssist.checked;
     Module['adaptiveAudio'] = adaptiveAudio.checked;
+    if (pitch) pitch.disabled = !adaptiveAudio.checked;
+    Module['preservePitch'] = adaptiveAudio.checked && !!pitch?.checked;
     edge.disabled = filters[0].checked;
     if (edge.disabled) edge.checked = false;
     canvas.classList.toggle('edge', edge.checked);
     canvas.style.imageRendering = filters[0].checked ? 'auto' : 'pixelated';
     const tone = {standard: '', vivid: 'contrast(1.08) saturate(1.2)', soft: 'contrast(.94) saturate(.85)'};
     const values = {scale: size, volume: Module['masterVolume'], autoScale: !!autoScale?.checked, lod: detail, flags, edge: edge.checked, color: color.value,
-      showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked, movieAssist: movieAssist.checked, scanlines: scanlines.checked};
+      showMeter: showMeter.checked, adaptiveAudio: adaptiveAudio.checked, preservePitch: !!pitch?.checked, movieAssist: movieAssist.checked, scanlines: scanlines.checked};
     const picture = [tone[color.value]];
     for (const el of levels) {
       values[el.id] = Number(el.value);

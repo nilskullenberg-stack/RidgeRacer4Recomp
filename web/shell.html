@@ -352,8 +352,9 @@ main:fullscreen #quick { display:block }
 <label><input id="blend" type="checkbox"> Blend repeated frames</label>
 <p>Leave both off to allow adaptive skipping and avoid motion trails.</p>
 <label><input type="checkbox" id="showMeter" checked> Show FPS and speed</label>
-<label><input type="checkbox" id="adaptiveAudio"> Slow audio when the queue runs low</label>
-<p>Reduces gaps during slowdowns. Pitch drops until the queue recovers.</p>
+<label><input type="checkbox" id="adaptiveAudio"> Adapt audio to slow frames</label>
+<label id="pitchBox" hidden><input type="checkbox" id="preservePitch"> Keep pitch during slowdowns</label>
+<p>Adaptive audio slows playback to reduce gaps. Keep pitch uses short overlapping sounds to limit pitch changes. Turn it off if you hear echoes.</p>
 <label><input type="checkbox" id="movieAssist"> Help slow movies keep pace</label>
 <p>During 24-bit playback, the disc player can give the game fewer CPU cycles per second of video. Turn this off if movies skip or stall. Races use normal timing.</p>
 <button id="restoreVideo">Reset graphics and audio</button>
@@ -411,13 +412,13 @@ var Module = {
   let summary = '', sample;
   // Keep the latest sample so opening the meter never waits for another tick.
   function formatDetails({fill, missing, dropped, gap, work, draw, wait, skipped,
-                          interpreted, decode, scale, idle, info, stall, p95, rate}) {
+                          interpreted, decode, scale, idle, info, stall, p95, rate, stretch}) {
     let details = fill < 0 ? '\nAudio stats unavailable' :
       '\nAudio queue ' + Math.round(fill) + ' ms' +
       '\nUnderrun ' + missing.toFixed(1) + ' ms' +
       '\nDropped ' + dropped.toFixed(1) + ' ms' +
       '\nMax callback gap ' + Math.round(gap) + ' ms';
-    if (rate > 0) details += '\nAudio rate ' + Math.round(rate * 100) + '%';
+    if (rate > 0) details += '\nAudio rate ' + Math.round(rate * 100) + '%' + (stretch ? ' · Stretch' : '');
     if (p95 > 0) details += '\nFrame time p95 ' + p95.toFixed(1) + ' ms';
     if (Number.isFinite(draw)) {
       details += '\nWork ' + work.toFixed(1) + ' · Draw ' + draw.toFixed(1) +
@@ -493,7 +494,7 @@ var Module = {
     if (visible) {
       summary = fps.toFixed(1) + ' FPS · ' + Math.round(speed * 100) + '% speed';
       sample = {fill, missing, dropped, gap, work, draw, wait, skipped, interpreted,
-                decode, scale, idle, info, p95: Module['frameP95'], rate: Module['audioRate'],
+                decode, scale, idle, info, p95: Module['frameP95'], rate: Module['audioRate'], stretch: Module['stretchActive'],
                 stall: source?.[3] && Module['movieStall']};
       updateMeter();
     } else if (meter.textContent) {
