@@ -20,8 +20,35 @@ int psx_ws_is_cull_bias_site(uint32_t pc) { return bias; }
 int psx_ws_is_cull_negsub_site(uint32_t pc) { return bias; }
 int psx_ws_is_signed_x_bound_site(uint32_t pc, uint32_t insn) { return bias; }
 
+static int hook;
+int psx_ws_aspect_cone_site(CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t value, uint32_t *out) {
+    assert(!out);
+    return hook == 1;
+}
+int psx_ws_cull_keep_site(uint32_t pc, uint32_t insn, uint32_t value, uint32_t *out) {
+    assert(!out);
+    return hook == 2;
+}
+int psx_ws_is_cull_slti_lower_site(uint32_t pc) { return hook == 3; }
+int psx_ws_is_cull_slti_site(uint32_t pc) { return hook == 4; }
+int psx_ws_is_cull_vxrange_site(uint32_t pc) { return hook == 5; }
+int psx_ws_is_cull_range_site(uint32_t pc) { return hook == 6; }
+int psx_ws_is_cull_depth_site(uint32_t pc) { return hook == 7; }
+int psx_ws_auto_cull_on(void) { return hook == 8; }
+
+int psx_ws_is_cull_plane_nx_site(uint32_t pc) { return bias; }
+int psx_ws_is_cull_xclip_load_site(uint32_t pc) { return bias; }
+uint32_t g_debug_last_store_pc;
+void psx_write_word(uint32_t addr, uint32_t value) { assert(0); }
+int web_plain_store_allowed(uint32_t addr) { return addr == 0x8007d808; }
+void web_plain_store(uint32_t addr, uint32_t value) {
+    assert(web_plain_store_allowed(addr));
+    memcpy(g_psx_ram + (addr & 0x1fffffu), &value, 4);
+}
+
 static uint8_t ram[2 << 20];
 uint8_t *g_psx_ram = ram;
+uint8_t *memory_get_ram_ptr(void) { return ram; }
 int g_psx_load_delay = 1, g_psx_cyc_bb_defer;
 uint32_t *g_psx_cyc_local_acc;
 volatile int g_ds_recording;
@@ -34,6 +61,96 @@ uint32_t psx_cyc_load_word_slow(CPUState *cpu, uint32_t addr, uint32_t rt, uint3
 static uint32_t random_word(void) {
     static uint32_t seed = 77;
     return seed = seed * 1664525u + 1013904223u;
+}
+
+static void check_runs(void) {
+    const uint32_t pc = 0x8007d800, inc = 0x24420001;
+    const uint32_t ops[] = {inc, inc, 0x28430003, 0x00431021, 0x1000ffff};
+    uint8_t *code = ram + (pc & 0x1fffffu);
+    memcpy(code, ops, sizeof ops);
+    for (unsigned i = 0; i < 5; ++i)
+        g_psx_icache_tv[((pc >> 2) + i) & 1023] = pc + 4*i;
+    g_psx_icache_active = 1;
+    g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+    CPUState start = {0};
+    start.ld_which_t = 32;
+    for (unsigned stop = 1; stop <= 5; ++stop)
+        for (unsigned budget = 1; budget <= 5; ++budget)
+            for (unsigned room = 1; room <= 6; ++room) {
+                CPUState cpu = start, ref = start;
+                psx_cycle_count = 100;
+                psx_next_service_cycle = 100 + room;
+                unsigned done = web_run_linear(&cpu, pc, inc, pc + 4*stop, budget);
+                assert(done <= 4 && psx_cycle_count == 100 + done);
+                psx_cycle_count = 100;
+                unsigned n = 0;
+                while (n < stop && n < budget && n < 4 && n + 1 < room) {
+                    assert(web_try_alu(&ref, pc + 4*n, ops[n]));
+                    ++n;
+                }
+                assert(done == n && !memcmp(&ref, &cpu, sizeof cpu));
+            }
+
+    CPUState cpu = start;
+    psx_cycle_count = 100;
+    psx_next_service_cycle = 200;
+    g_psx_icache_tv[((pc >> 2) + 2) & 1023] = 0;
+    assert(web_run_linear(&cpu, pc, inc, 0, 8) == 2 && cpu.gpr[2] == 2);
+    g_psx_icache_active = 0;
+    // A modified instruction must be fetched anew on the next visit.
+    uint32_t replacement = 0x24420005;
+    memcpy(code + 4, &replacement, 4);
+    assert(web_run_linear(&cpu, pc, inc, 0, 8) == 4 && cpu.gpr[2] == 8);
+    // Do not absorb custom stores, cross pages or advance beyond a delay slot.
+    replacement = 0xad420000;
+    memcpy(code + 4, &replacement, 4);
+    assert(web_run_linear(&cpu, pc, inc, 0, 8) == 1);
+    assert(web_run_linear(&cpu, pc + 0x7fc, inc, 0, 8) == 1);
+    assert(web_run_linear(&cpu, pc, inc, 0, 1) == 1 && cpu.gpr[2] == 11);
+    // SW writes the following instruction. Respect the new instruction and
+    // then stop before the branch. Check the reversed case with a RAM load.
+    uint32_t block[] = {inc, 0xad490008, 0x1000ffff, 0x1000ffff};
+    memcpy(code, block, sizeof block);
+    cpu.write_word = psx_write_word;
+    cpu.gpr[10] = pc;
+    cpu.gpr[9] = inc;
+    assert(web_run_linear(&cpu, pc, inc, 0, 8) == 3 && cpu.gpr[2] == 13);
+    assert(g_debug_last_store_pc == pc + 4 && fetch_word(pc & 0x1fffff) == inc);
+    block[1] = 0x8d490008;
+    memcpy(code, block, sizeof block);
+    assert(web_run_linear(&cpu, pc, inc, 0, 8) == 2 && cpu.gpr[9] == block[2]);
+    g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+    block[1] = 0xad490008;
+    memcpy(code, block, sizeof block);
+    CPUState ref = cpu;
+    const uint32_t rejected[] = {pc + 1, 0x1f801800, 0x80030000};
+    for (unsigned i = 0; i < 3; ++i) {
+        cpu.gpr[10] = ref.gpr[10] = rejected[i];
+        uint64_t cycles = psx_cycle_count;
+        assert(!web_linear_word(&cpu, pc + 4, block[1]));
+        assert(psx_cycle_count == cycles && !memcmp(&cpu, &ref, sizeof cpu));
+    }
+    // A run may begin with SW or LW. Cache misses and pending writeback
+    // must instead leave the first instruction for the single-step path.
+    cpu = start;
+    cpu.write_word = psx_write_word;
+    cpu.gpr[10] = pc;
+    cpu.gpr[9] = 55;
+    ref = cpu;
+    uint64_t cycles = psx_cycle_count;
+    s_ld_pend_armed = 1;
+    assert(!web_run_linear(&cpu, pc, block[1], 0, 1));
+    s_ld_pend_armed = 0;
+    g_psx_icache_active = 1;
+    assert(!web_run_linear(&cpu, pc + 8, 0x8d490008, 0, 1));
+    g_psx_icache_active = 0;
+    assert(cycles == psx_cycle_count && !memcmp(&cpu, &ref, sizeof cpu));
+    assert(web_run_linear(&cpu, pc, block[1], 0, 1) == 1);
+    assert(fetch_word((pc & 0x1fffff) + 8) == 55);
+    cpu.gpr[9] = 0;
+    assert(web_run_linear(&cpu, pc, 0x8d490008, 0, 1) == 1);
+    assert(cpu.gpr[9] == 55 && g_psx_cyc_batch > 0);
+    puts("Linear run boundaries, timing and code replacement passed.");
 }
 
 int main(void) {
@@ -62,6 +179,9 @@ int main(void) {
             {reg | 7, (uint32_t)((int32_t)b >> (a & 31))},
             {reg | 33, a + b}, {reg | 35, a - b}, {reg | 36, a & b}, {reg | 37, a | b},
             {reg | 38, a ^ b}, {reg | 39, ~(a | b)},
+            {reg | 42, (int32_t)a < (int32_t)b}, {reg | 43, a < b},
+            {arg | (10u << 26), (int32_t)a < (int16_t)imm},
+            {arg | (11u << 26), a < (uint32_t)(int16_t)imm},
             {arg | (9u << 26), a + (int16_t)imm}, {arg | (12u << 26), a & imm},
             {arg | (13u << 26), a | imm}, {arg | (14u << 26), a ^ imm},
             {arg | (15u << 26), imm << 16}
@@ -151,6 +271,14 @@ int main(void) {
     }
     assert(!web_try_alu(&cpu, pc, 0x03e00008)); // jr ra
     assert(!web_try_alu(&cpu, pc, 0x8d4d0000)); // lw
+    for (hook = 1; hook <= 8; ++hook) {
+        if (hook <= 2) assert(!web_try_alu(&cpu, pc, 0x0043202a));
+        if (hook == 2) assert(!web_try_alu(&cpu, pc, 0x0043202b));
+        if (hook != 5 && hook != 6) assert(!web_try_alu(&cpu, pc, 0x2864ffff));
+        if (hook == 2 || hook >= 5) assert(!web_try_alu(&cpu, pc, 0x2c64ffff));
+        assert(psx_cycle_count == 100 && !memcmp(&cpu, &before, sizeof cpu));
+    }
+    hook = 0;
     bias = 1;
     assert(!web_try_alu(&cpu, pc, 0x00020823));
     assert(!web_try_alu(&cpu, pc, 0x3c028000));
@@ -198,5 +326,6 @@ int main(void) {
             }
         }
     }
-    puts("69,632 integer operations, batch timing and fallback gates passed.");
+    check_runs();
+    puts("86,016 integer operations, batch timing and fallback gates passed.");
 }
