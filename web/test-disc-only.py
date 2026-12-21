@@ -102,6 +102,10 @@ def write_test_disc(folder, workload=None):
         code.extend([0x240c0100, 0xad4b0000, 0x8d4d0000, 0x258cffff,
                      0x01ac5826, 0x1580fffb, 0x256b0001])
         code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0])
+    elif workload == 'branches':
+        # Alternate two resume PCs without RAM or MMIO activity. Both slots
+        # do real work. An idle skip here would consume guest time incorrectly.
+        code.extend([0x10000001, 0x24420001, 0x1000fffd, 0x24630001])
     elif workload == 'calls':
         # Cross the page boundary on each call. The branch alternates
         # between taken and untaken as the subroutine increments v0 by 3.
@@ -245,7 +249,7 @@ def check(root, folder, workload=None, scale=1, assist=False):
                 assert all(row[14] == 0 and abs(row[10] - 282500) < 2825
                            for row in restored), restored
             else:
-                expected = {'memory': 326804, 'calls': 564480, 'quads': 284970, 'busy': 282500}[workload]
+                expected = {'memory': 326804, 'calls': 564480, 'branches': 564480, 'quads': 284970, 'busy': 282500}[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
                 # Changing registers or writes must prevent skipping work.
@@ -292,7 +296,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['calls', 'memory', 'quads', 'poll', 'movie', 'busy'],
+    parser.add_argument('--benchmark', choices=['branches', 'calls', 'memory', 'quads', 'poll', 'movie', 'busy'],
                         help='Report six steady-state samples after boot, using the configured entry PC')
     parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on the busy benchmark')
     args = parser.parse_args()

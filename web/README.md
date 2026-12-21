@@ -227,6 +227,8 @@ python3 web/test-disc-only.py build/hosted --benchmark busy
 python3 web/test-disc-only.py build/hosted --benchmark busy --assist
 python3 web/test-disc-only.py build/hosted --benchmark memory
 python3 web/test-disc-only.py build/hosted --benchmark calls
+python3 web/test-disc-only.py build/hosted --benchmark branches
+python3 web/test-disc-only.py build/hosted --benchmark poll
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
 ```
 
@@ -246,7 +248,10 @@ drawing. The movie test puts the display in 24-bit mode, checks that scanout
 stays at native resolution and polls a stable RAM word. It measures waiting
 and scanout only. It does not play or decode an actual movie. The memory
 test loops over cached loads, stores and integer operations. The calls test
-stresses jumps, conditional branches and returns. The quads test submits
+stresses jumps, conditional branches and returns. The branches test alternates
+between two distinct targets without stores and requires full instruction
+retirement. The poll test repeatedly checks a stable word and requires
+idle skipping to activate. The quads test submits
 textured draw packets between bounded memory loops and checks the result
 in the browser. Use `--scale 1` through `--scale 4` to isolate internal
 resolution from other preset options. Each test reports six samples
@@ -493,7 +498,18 @@ emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -DPSX_ENABLE_BLOCK_CYCLES=1 \
     -Ibuild/web/web-runtime/src -Ipsxrecomp/runtime/src web/test-interp.c \
     -o build/web/test-interp.js
 node build/web/test-interp.js
+emcc -O3 -msimd128 -mbulk-memory -sASYNCIFY -DPSX_ENABLE_BLOCK_CYCLES=1 \
+    -DPSX_NO_DEBUG_TOOLS=1 -DR4_DISC_ONLY=1 -Ipsxrecomp/runtime/include \
+    -Ibuild/web/web-runtime/src -Ipsxrecomp/runtime/src web/test-edges.c \
+    -o build/web/test-edges.js
+node build/web/test-edges.js
 ```
+
+After a RAM branch, the disc interpreter can finish interrupt bookkeeping
+directly when no interrupt, cycle batch or maintenance check needs service.
+A changed target, store or device access invalidates the old idle snapshot.
+Repeated polls still enter the regular detector. Every 64th fast check goes
+through the original handler so queued save requests remain visible.
 
 For aligned RAM word loads, the interpreter can reserve the maximum eight
 cycles in the current batch and charge only the cycles actually consumed.
