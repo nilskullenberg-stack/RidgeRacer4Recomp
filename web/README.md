@@ -239,7 +239,8 @@ normal timing returns. Neither test decodes actual video.
 These tests boot an original test program at the configured game entry PC.
 They verify that a JAL delay slot reads the new link, that J leaves the link
 register at zero after the return slot clears it, and that the jump slot
-runs exactly once. They also change a return delay slot in RAM between
+runs exactly once. A call also replaces a trap at its own target with a
+return instruction in the delay slot. The tests change a return delay slot in RAM between
 cross-page calls and check word loads and conditional branches before
 drawing. The movie test puts the display in 24-bit mode, checks that scanout
 stays at native resolution and polls a stable RAM word. It measures waiting
@@ -252,6 +253,12 @@ resolution from other preset options. Each test reports six samples
 after warm-up as JSON. Compare median `work_ms` at the same interpreted
 instruction count. `speed` is a fraction of real time. These synthetic workloads
 do not measure music quality or actual race FPS.
+
+When Chromium exposes its thread clock, the top-level `thread_ms_per_tick`
+estimates renderer main-thread CPU time per emulated NTSC tick. It divides
+the thread time accumulated over the six reporting intervals by estimated
+ticks from the mean speed and wall time. This includes browser work on that
+thread and excludes GPU process time. Compare multiple runs on the same host.
 
 ### Comparing interpreter changes
 
