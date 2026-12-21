@@ -20,6 +20,17 @@ int psx_ws_is_cull_bias_site(uint32_t pc) { return bias; }
 int psx_ws_is_cull_negsub_site(uint32_t pc) { return bias; }
 int psx_ws_is_signed_x_bound_site(uint32_t pc, uint32_t insn) { return bias; }
 
+static uint8_t ram[2 << 20];
+uint8_t *g_psx_ram = ram;
+int g_psx_load_delay = 1, g_psx_cyc_bb_defer;
+uint32_t *g_psx_cyc_local_acc;
+volatile int g_ds_recording;
+int psx_load_delay_enabled(void) { assert(0); return 0; }
+uint32_t psx_cyc_load_word_slow(CPUState *cpu, uint32_t addr, uint32_t rt, uint32_t mask) {
+    assert(0);
+    return 0;
+}
+
 static uint32_t random_word(void) {
     static uint32_t seed = 77;
     return seed = seed * 1664525u + 1013904223u;
@@ -71,6 +82,62 @@ int main(void) {
             assert(!memcmp(&ref, &cpu, sizeof cpu));
         }
     }
+    // Check every register pairing, including $zero, load cancellation,
+    // mirrored RAM, absorbed cycles, batches and device deadline fallback.
+    for (unsigned i = 0; i < 16384; ++i) {
+        unsigned rs = i & 31, rt = (i >> 5) & 31;
+        uint32_t addr = 0x80000000u | (random_word() & 0x7ffffcu);
+        uint32_t data = random_word();
+        memcpy(ram + (addr & 0x1fffffu), &data, 4);
+        cpu = before;
+        cpu.ld_which_t = (i & 1024) ? rt : i % 33;
+        cpu.read_absorb[cpu.read_absorb_which] = (i >> 11) & 1;
+        CPUState ref = cpu;
+        unsigned pending = (i & 4096) ? i % 32 + 1 : 0;
+        unsigned room = pending + ((i & 8192) ? 8 : 40);
+        psx_cycle_count = 100;
+        psx_next_service_cycle = 100 + room;
+        g_psx_cyc_batch = pending;
+        unsigned limit = pending ? (room < 64 ? room : 64) : 0;
+        g_psx_cyc_batch_limit = limit;
+        int handled = web_try_load(&cpu, addr, rs, rt);
+        assert(handled == !(i & 8192));
+        unsigned sum = g_psx_cyc_batch, end_limit = g_psx_cyc_batch_limit;
+        g_psx_cyc_batch = pending;
+        g_psx_cyc_batch_limit = limit;
+        if (handled) {
+            ref.gpr[rt] = psx_cyc_load_word(&ref, addr, rt, 1u << rs);
+            ref.gpr[0] = 0;
+        }
+        assert(psx_cycle_count == 100 && sum == g_psx_cyc_batch &&
+               end_limit == g_psx_cyc_batch_limit && !memcmp(&ref, &cpu, sizeof cpu));
+        assert(psx_cyc_dep_res_mask((43u << 26) | (rs << 21) | (rt << 16)) ==
+               ((1u << rs) | (1u << rt)));
+    }
+    g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+    cpu = before;
+    psx_next_service_cycle = 164;
+    int *load_gates[] = {&g_ls_mode, &g_ls_replay_active, &g_event_step_conservative,
+                         &psx_in_device_service, &g_psx_cyc_bb_defer};
+    for (unsigned k = 0; k < sizeof load_gates / sizeof *load_gates; ++k) {
+        *load_gates[k] = 1;
+        assert(!web_try_load(&cpu, 0x80100000, 1, 2));
+        *load_gates[k] = 0;
+    }
+    g_ds_recording = 1;
+    assert(!web_try_load(&cpu, 0x80100000, 1, 2));
+    g_ds_recording = 0;
+    g_psx_load_delay = 0;
+    assert(!web_try_load(&cpu, 0x80100000, 1, 2));
+    g_psx_load_delay = 1;
+    uint32_t local = 0;
+    g_psx_cyc_local_acc = &local;
+    assert(!web_try_load(&cpu, 0x80100000, 1, 2));
+    g_psx_cyc_local_acc = NULL;
+    assert(!local && !g_psx_cyc_batch && !g_psx_cyc_batch_limit &&
+           psx_cycle_count == 100 && !memcmp(&cpu, &before, sizeof cpu));
+    psx_next_service_cycle = 102;
+    puts("16,384 RAM load and store dependency checks passed.");
     // Refusals leave the original decoder a clean state.
     int *gates[] = {&pgxp, &backdrop, &angle, &bias, &s_ld_pend_armed,
                     &g_event_step_conservative, &g_precise_mode, &g_ls_replay_active};

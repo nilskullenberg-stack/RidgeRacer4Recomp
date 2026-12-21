@@ -46,4 +46,17 @@ if(R4_DISC_ONLY)
   set_property(SOURCE "${web_runtime}/src/dirty_ram_interp.c" APPEND PROPERTY
     COMPILE_DEFINITIONS R4_DISC_ONLY=1)
   set_property(SOURCE "${web_runtime}/src/main.cpp" APPEND PROPERTY COMPILE_DEFINITIONS R4_DISC_ONLY=1)
+
+  # Optimize the disc interpreter together with its timing, cache and memory
+  # helpers. Leave generated BIOS shards and frontend libraries out of LTO.
+  set_property(SOURCE
+    "${web_runtime}/src/dirty_ram_interp.c"
+    "${web_runtime}/src/psx_cycles.c"
+    "${web_runtime}/src/interrupts.c"
+    "${web_runtime}/src/memory.c"
+    "${web_runtime}/src/gpu.c"
+    "${PSXRECOMP_ROOT}/runtime/src/pgxp.cpp"
+    "${PSXRECOMP_ROOT}/runtime/src/psx_icache.c"
+    "${PSXRECOMP_ROOT}/runtime/src/overlay_loader.c"
+    APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-flto>")
 endif()

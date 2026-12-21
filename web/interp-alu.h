@@ -85,3 +85,39 @@ static __attribute__((noinline)) int web_try_alu(
     cpu->gpr[0] = 0;
     return 1;
 }
+
+// Aligned RAM LW after the interpreter's address, feature and cache checks.
+// A normal load charges at most eight cycles including the base and fudge.
+// Reserve room for both charges before touching the interlock. At deadlines
+// use the framework path so devices see each intermediate state.
+static __attribute__((noinline)) int web_try_load(
+        CPUState *cpu, uint32_t addr, unsigned rs, unsigned rt) {
+    if (g_psx_load_delay <= 0 || g_ls_mode || g_ds_recording ||
+        g_ls_replay_active || g_event_step_conservative || psx_in_device_service ||
+        g_psx_cyc_local_acc || g_psx_cyc_bb_defer) return 0;
+
+    uint32_t pending = g_psx_cyc_batch;
+    uint32_t limit = g_psx_cyc_batch_limit;
+    if (!pending) {
+        if (psx_next_service_cycle <= psx_cycle_count) return 0;
+        uint64_t room = psx_next_service_cycle - psx_cycle_count;
+        limit = room < PSX_CYC_BATCH_SOFT ? (uint32_t)room : PSX_CYC_BATCH_SOFT;
+    }
+    if (pending >= limit || limit - pending <= 8) return 0;
+
+    uint8_t *credit = &cpu->read_absorb[cpu->read_absorb_which];
+    if (*credit) --*credit;
+    else ++pending;
+    if (rs) cpu->read_absorb[rs] = 0;
+    if (cpu->ld_which_t == rt) cpu->ld_which_t = 0;
+    psx_cyc_lds(cpu);
+    cpu->read_absorb[cpu->read_absorb_which] = 0;
+    cpu->read_absorb_which = 0;
+    cpu->ld_absorb = 5;
+    g_psx_cyc_batch_limit = limit;
+    g_psx_cyc_batch = pending + 5 + ((cpu->read_fudge >> 4) & 2u);
+    cpu->ld_which_t = (uint8_t)rt;
+    memcpy(&cpu->gpr[rt], g_psx_ram + (addr & 0x1fffffu), 4);
+    cpu->gpr[0] = 0;
+    return 1;
+}
