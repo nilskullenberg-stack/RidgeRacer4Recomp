@@ -34,8 +34,11 @@ Use a fresh checkout so existing generated code and saves stay intact.
 - The audio thread uses AudioWorklet when available, with SDL fallback.
   The expanded meter shows the worklet's output target. This is only
   part of the total audio queue. The reserve adapts to callback gaps.
-  This cannot restore time lost when the emulated CPU falls behind. Save states use gzip when
-  supported, and existing uncompressed slots remain readable.
+  This cannot restore time lost when the emulated CPU falls behind.
+- Save states use gzip when supported and beneficial. The player releases
+  temporary files before compression and rolls back incomplete writes to
+  keep the last successful save and preview together. Existing uncompressed
+  slots remain readable.
   Older players cannot load compressed slots. Use a separate slot if you
   want to keep a save compatible with the previous player.
 

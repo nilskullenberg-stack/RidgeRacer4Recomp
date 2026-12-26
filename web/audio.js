@@ -19,8 +19,11 @@ Module['webAudio'] = (() => {
           this.dropped += excess;
           const offset = ((this.read + this.fill) & 32767) * 2;
           const first = Math.min(data.length, this.ring.length - offset);
-          this.ring.set(data.subarray(0, first), offset);
-          if (first < data.length) this.ring.set(data.subarray(first));
+          if (first === data.length) this.ring.set(data, offset);
+          else {
+            this.ring.set(data.subarray(0, first), offset);
+            this.ring.set(data.subarray(first));
+          }
           this.fill += n;
           this.started = true;
         };
@@ -29,15 +32,28 @@ Module['webAudio'] = (() => {
         if (!this.started) return true;
         const left = outputs[0][0], right = outputs[0][1];
         const n = Math.min(this.fill, left.length);
-        // Fade the last 2-3 ms before starvation and ramp back on refill.
-        // Unwritten samples are zeroed by Web Audio before every callback.
-        for (let i = 0; i < n; i++) {
-          this.gain = Math.min(128, this.gain + 1, this.fill - i - 1);
-          const scale = this.gain / (128 * 32768);
-          left[i] = this.ring[2 * this.read] * scale;
-          right[i] = this.ring[2 * this.read + 1] * scale;
-          this.read = (this.read + 1) & 32767;
+        // A full gain block with at least 128 frames in reserve needs
+        // no fade. Standard 128-frame callbacks rarely straddle the ring.
+        const ring = this.ring, start = this.read;
+        if (this.gain === 128 && this.fill - n >= 128 && start + n <= 32768) {
+          for (let i = 0, j = start * 2; i < n; ++i, j += 2) {
+            left[i] = ring[j] / 32768;
+            right[i] = ring[j + 1] / 32768;
+          }
+        } else {
+          // Fade the last 128 frames before starvation and ramp back on
+          // refill. Web Audio zeroes the unwritten part of each output.
+          let gain = this.gain;
+          for (let i = 0; i < n; ++i) {
+            gain = Math.min(128, gain + 1, this.fill - i - 1);
+            const scale = gain / (128 * 32768);
+            const j = ((start + i) & 32767) * 2;
+            left[i] = ring[j] * scale;
+            right[i] = ring[j + 1] * scale;
+          }
+          this.gain = gain;
         }
+        this.read = (start + n) & 32767;
         this.fill -= n;
         this.used += n;
         this.missed += left.length - n;
