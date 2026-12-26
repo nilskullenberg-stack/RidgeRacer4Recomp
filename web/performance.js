@@ -20,7 +20,11 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
   let trial, ceiling, dynamic, originalFlags, reduced = [], settle = 0, low = 0, high = 0;
   let history = [], previousFill, baseline = 0, decline = 0, streak = 0;
   let previousScene, pressure = false, limit;
-  const reset = () => { low = high = 0; };
+  let probe, cooldown = 0, bestCost = Infinity, bestSpeed = 0;
+  function reset() {
+    low = high = bestSpeed = 0;
+    bestCost = Infinity;
+  }
   const warning = 'Stopped. Original settings restored.';
   const configKey = 'r4.optimized.v1'; // localStorage belongs to this browser profile and origin.
   if (autoScale) {
@@ -35,7 +39,9 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
       dynamic = enabled;
       reduced = [];
       reset();
-      settle = 0;
+      if (probe) Module.requestedScale = size;
+      probe = null;
+      settle = cooldown = 0;
     }
     // An unrelated edit or a resolution acknowledgement refreshes videoFlags.
     // Keep reductions transient and the controls at their full-quality values.
@@ -48,14 +54,38 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
     if (!dynamic || !size || size !== Module.requestedScale || document.hidden || panel.open ||
         !source || source[3] || source[2] !== size || !Number.isFinite(speed + work + draw)) {
       reset();
+      if (probe) {
+        probe.samples = probe.wins = 0;
+        settle = 1;
+      }
       return;
     }
     if (settle) { --settle; return; }
-    // A small presentation cost alone cannot exclude software raster pressure.
-    // Avoid a resize for strongly CPU-bound reports with negligible draw time.
     const cost = work + draw;
+    // Software raster time is counted as CPU work. With a cheap present,
+    // check whether lowering the scale actually helps before keeping it.
+    if (probe) {
+      const sameMode = source[0] === probe.w * size && source[1] === probe.h * size;
+      if (cost <= probe.cost * .92 || speed >= probe.speed + .05) ++probe.wins;
+      if (sameMode && ++probe.samples < 3) return;
+      if (!sameMode || probe.wins < 2) {
+        Module.requestedScale = size + 1;
+        cooldown = 30;
+      }
+      probe = null;
+      settle = 2;
+      return;
+    }
+    if (cooldown) --cooldown;
     const slow = (speed < .94 && cost > 15) || (pressure && cost > 14);
-    low = slow ? low + (speed < .7 || pressure ? 1.5 : 1) : 0;
+    if (slow) {
+      low += speed < .7 || pressure ? 1.5 : 1;
+      bestCost = Math.min(cost, bestCost);
+      bestSpeed = Math.max(speed, bestSpeed);
+    } else {
+      low = bestSpeed = 0;
+      bestCost = Infinity;
+    }
     const next = Math.min(ceiling, size + 1);
     high = !skipped && !pressure && speed >= .99 && cost * (next / size) ** 2 < 15 ? high + 1 : 0;
     if (low >= 3) {
@@ -64,7 +94,12 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
       if (effect) {
         reduced.push(effect);
         Module.videoFlags &= ~effect;
-      } else if (size > 1 && (limit !== 'CPU' || draw >= 2)) {
+      } else if (size > 1) {
+        if (draw < 2) {
+          if (cooldown) { reset(); return; }
+          probe = {cost:bestCost, speed:bestSpeed, samples:0, wins:0,
+                   w:source[0]/size, h:source[1]/size};
+        }
         Module.requestedScale = size - 1;
       } else return;
     } else if (high >= 8) {
@@ -73,7 +108,7 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
       else return;
     } else return;
     reset();
-    settle = 5;
+    settle = probe ? 1 : 5;
   };
 
   if (!box || !bench || !stop) return {configure, active() {}, stop() {}, slots() {}, loaded() {}};
@@ -154,7 +189,7 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
     }
     // Include one callback of reserve and warn on rapid depletion before a gap.
     const fill = s.queueMs, reserve = Math.max(35, s.maxGapMs + 10);
-    pressure = fill >= 0 && (fill < reserve ||
+    pressure = fill >= 0 && (fill < reserve || s.outputPressure ||
       (previousFill > fill && 2 * fill - previousFill < reserve) || s.underrunMs > 0);
     previousFill = fill;
     limit = estimate(s.speed, s.workMs, s.drawMs);
@@ -167,6 +202,7 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
     const tail = frameTail(history.slice(-10));
     Module.frameSummary = 'Estimate · ' + limit + (decline >= 15 ? ' · Sustained slowdown' : '') +
       (pressure ? ' · Audio pressure' : '') + (reduced.length ? ' · Effects reduced' : '') +
+      (probe ? ' · Testing lower resolution' : cooldown ? ' · Scale cut ineffective' : '') +
       (tail ? '\n1% low ' + tail.lowFps + ' FPS · ' + tail.spikes + ' spikes · Peak ' + tail.worstMs + ' ms' : '');
     plot();
   }
@@ -249,7 +285,10 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
     const chosen = slot.value === '' ? -1 : Number(slot.value);
     if (chosen >= 0 && (slot.disabled || !confirm('Reload slot ' + (chosen + 1) +
         ' before every scale? This replaces unsaved progress. The save itself stays unchanged.'))) return;
-    trial = {original:running(), flags:originalFlags, rows:[], slot:chosen, lod:Number(lod.value),
+    const original = probe ? running() + 1 : running();
+    probe = null;
+    reset();
+    trial = {original, flags:originalFlags, rows:[], slot:chosen, lod:Number(lod.value),
              extended:extended.checked, count:extended.checked ? 12 : 5};
     Module.benchmarkReplay = chosen >= 0;
     stop.hidden = false;
@@ -268,6 +307,8 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
     const sample = {fps,speed,queueMs:fill,underrunMs:missing,droppedMs:dropped,maxGapMs:gap,
       workMs:work,drawMs:draw,waitMs:wait,skipped,interpreted,decodeMs:decode,
       intervals:Array.from(Module.frameIntervals || []).filter(t => t > 0 && Number.isFinite(t)),
+      outputPressure:Module.audioBackend === 'worklet' && !!Module.webAudio?.pressure,
+      outputTargetMs:Module.audioBackend === 'worklet' ? Module.webAudio?.targetMs : undefined,
       p95Ms:Module.frameP95,audioRate:Module.audioRate,stretch:!!Module.stretchActive};
     if (!trial) {
       if (valid) observe(sample, source);

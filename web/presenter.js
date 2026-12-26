@@ -260,30 +260,59 @@ Module['presenter'] = (() => {
   // tightening horizontal bounds only while a clean margin remains. Motion
   // reaching both edges needs just one comparison per end plus a bulk copy.
   function update(first) {
-    let x = 0, y = 0, right = width, bottom = height;
+    const src = source, prev = shadow, pitch = stride, w = width;
+    let x = 0, y = 0, right = w, bottom = height;
     if (!first) {
-      const same = row => {
-        const end = row * stride + width;
-        for (let p = row * stride; p < end; ++p) if (source[p] !== shadow[p]) return false;
-        return true;
-      };
-      while (y < height && same(y)) ++y;
-      if (y === height) return false;
-      while (bottom > y + 1 && same(bottom - 1)) --bottom;
-      x = width;
-      right = 0;
-      for (let row = y; row < bottom && (x || right < width); ++row) {
-        const start = row * stride;
-        for (let i = 0; i < x; ++i) {
-          if (source[start+i] !== shadow[start+i]) { x = i; break; }
+      // Skip equal groups of four, then find the exact pixel in the
+      // remaining group. Bitwise OR catches every bit, including alpha.
+      function leftEdge(start, end) {
+        let i = start;
+        for (; i+3 < end; i+=4) {
+          if ((src[i]^prev[i]) | (src[i+1]^prev[i+1]) |
+              (src[i+2]^prev[i+2]) | (src[i+3]^prev[i+3])) break;
         }
-        for (let i = width - 1; i >= right; --i) {
-          if (source[start+i] !== shadow[start+i]) { right = i + 1; break; }
+        while (i < end && src[i] === prev[i]) ++i;
+        return i - start;
+      }
+      function rightEdge(start, end) {
+        let i = end;
+        for (; i-4 >= start; i-=4) {
+          if ((src[i-1]^prev[i-1]) | (src[i-2]^prev[i-2]) |
+              (src[i-3]^prev[i-3]) | (src[i-4]^prev[i-4])) break;
+        }
+        while (i > start && src[i-1] === prev[i-1]) --i;
+        return end - i;
+      }
+      while (y < height && (x = leftEdge(y*pitch, y*pitch+w)) === w) ++y;
+      if (y === height) return false;
+      while (bottom > y) {
+        const start = (bottom-1)*pitch;
+        right = w - rightEdge(start, start+w);
+        if (right) break;
+        --bottom;
+      }
+      // Seed both edges from the outer rows before scanning the interior.
+      // Two opposite corners can already prove the entire frame is dirty.
+      if (bottom > y + 1) {
+        const last = (bottom-1)*pitch;
+        x = leftEdge(last, last+x);
+        right = w - rightEdge(y*pitch+right, y*pitch+w);
+        for (let row = y+1; row < bottom-1 && (x || right < w); ++row) {
+          const start = row*pitch;
+          if (x) x = leftEdge(start, start+x);
+          if (right < w) right = w - rightEdge(start+right, start+w);
         }
       }
     }
-    const start = y * stride;
-    shadow.set(source.subarray(start, (bottom - 1) * stride + width), start);
+    if ((right-x)*2 < w && w >= 640) {
+      for (let row = y; row < bottom; ++row) {
+        const start = row*pitch;
+        prev.set(src.subarray(start+x, start+right), start+x);
+      }
+    } else {
+      const start = y*pitch;
+      prev.set(src.subarray(start, (bottom-1)*pitch+w), start);
+    }
     engine.upload(x, y, right-x, bottom-y);
     totals.bytes += (right-x) * (bottom-y) * 4;
     return true;

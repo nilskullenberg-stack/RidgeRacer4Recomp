@@ -65,6 +65,31 @@ def check(page):
         if (Module.requestedScale !== 3) throw Error('Did not lower resolution');
         Module.activeVideo('test',3);
         if (Module.videoFlags & 6) throw Error('Lost temporary flags on resize');
+        // Rasterization is billed to CPU. Keep a beneficial 3→2 change,
+        // then roll back a 2→1 change when it does not improve throughput.
+        Module.sourceSize = [960,720,3,0];
+        const cpu = () => tick(.75,21,.5);
+        for (let i=0; i<8; ++i) cpu();
+        if (Module.requestedScale !== 2) throw Error('Missed software raster test');
+        Module.activeVideo('test',2);
+        Module.sourceSize = [640,480,2,0];
+        cpu(); tick(1,12,.5); cpu(); tick(1,12,.5);
+        if (Module.requestedScale !== 2) throw Error('Discarded useful reduction');
+        for (let i=0; i<5; ++i) cpu();
+        if (Module.requestedScale !== 1) throw Error('Missing second test');
+        Module.activeVideo('test',1);
+        Module.sourceSize = [320,240,1,0];
+        tick(1,7,.5); cpu(); cpu(); tick(1,7,.5);
+        if (Module.requestedScale !== 2) throw Error('No CPU rollback');
+        Module.activeVideo('test',2);
+        Module.sourceSize = [640,480,2,0];
+        for (let i=0; i<25; ++i) cpu();
+        if (Module.requestedScale !== 2) throw Error('Repeated ineffective test');
+        Module.audioBackend = 'worklet';
+        Module.webAudio = {targetMs:54,pressure:true};
+        tick();
+        if (!Module.frameSummary.includes('Audio pressure')) throw Error('Missed output pressure');
+        Module.webAudio.pressure = false;
     }""")
 
     # A slot must be reloaded before each measured row. Discard reports while
@@ -98,6 +123,7 @@ def check(page):
     with page.expect_download() as saved:
         page.click('#exportTest')
     report = json.loads(saved.value.path().read_text())
+    assert report['rows'][0]['samples'][0]['outputTargetMs'] == 54
     assert report['slot'] == 1 and report['secondsPerScale'] == 12
     assert [row['stable'] for row in report['rows']] == [True, True, True, False]
     assert report['rows'][-1]['tail'] == dict(lowFps=20, spikes=12, worstMs=50, frames=1200)

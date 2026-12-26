@@ -69,3 +69,52 @@ while presentation and wait time fell. Both workloads leave much of the
 image unchanged. They favor duplicate-frame reuse. Earlier development
 runs varied considerably, even reversing the order of the call results.
 These tests do not establish a CPU-only speedup or predict race FPS on Macs.
+
+## Web 3.6.1 follow-up
+
+Automatic resolution previously treated a CPU estimate and a draw time below
+2 ms as evidence that a lower scale would be useless. Software raster work
+can also produce those numbers. After the usual effect reductions and a
+sustained slowdown, the player can now try one step down. It discards the
+first report, then looks for at least 8% lower combined work and draw time
+or 5 percentage points more speed in two out of three reports. If the test
+fails, it rolls back and waits 30 eligible reports before probing again.
+A change of display dimensions invalidates the comparison. Fixed resolution
+and movie playback stay outside this test.
+
+The AudioWorklet output reserve follows the worst producer gap in each
+two-second window. A simulated 100 ms stall followed by a 34 ms gap every
+second used to hold the target at 120 ms. It now recovers to 54 ms. A
+recurring 70 ms gap keeps at least 90 ms of reserve. With steady 16.7 ms
+gaps it can return to 28 ms. These are output targets. Actual end-to-end
+latency also includes queued source audio, block size and device buffering.
+
+### Scanout comparison
+
+Run these commands from the root of a checkout containing the Web 3.6 tag.
+
+```sh
+git show v3.6.0:web/presenter.js > /tmp/r4-presenter-36.js
+node web/test-dirty-rect.js --bench /tmp/r4-presenter-36.js
+```
+
+The test replaces the GPU driver with a recorder. It verifies exact changed
+rectangles and immediate repeats for 1,000 updates. The optional benchmark
+alternates builds, warms up for two batches and takes the median of seven
+batches of 32 frames. One Linux Node run at 1280 × 960 gave these times
+for comparison and shadow copying, excluding GPU uploads and rendering.
+
+| Changed pixels | 3.6 ms | 3.6.1 ms |
+| --- | ---: | ---: |
+| None | 2.422 | 1.565 |
+| One near the middle row | 1.681 | 1.912 |
+| Top left and bottom right | 3.032 | 0.311 |
+| Top right and bottom left | 2.977 | 0.340 |
+| Narrow vertical strip bounds | 3.043 | 2.476 |
+| Near opposite edges | 2.959 | 0.544 |
+| One per row | 0.525 | 0.570 |
+
+Wide changes benefit when both edges can be established early. A single
+small change and scattered edits can cost more. The measurements cover
+the optional WebGL2 and WebGPU presenter code shared by both backends.
+They do not measure race speed, the SDL path or Apple hardware.
