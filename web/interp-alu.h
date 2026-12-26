@@ -267,9 +267,10 @@ static inline int web_memory(CPUState *cpu, uint32_t pc, const WebDecoded *d) {
 // must be safe before committing either instruction. The slot cannot modify
 // code or call a device. Stores, exceptions and all other slots go through
 // the ordinary branch handler, which resolves calls AFTER executing the slot.
-static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *d) {
+static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *d,
+                                  unsigned slot_wait) {
     if ((pc & 0x1fffffffu) >= 0x1ffffcu || !web_fetch_hit(pc + 4) ||
-        psx_next_service_cycle - psx_cycle_count <= (uint64_t)g_psx_cyc_batch + 2)
+        psx_next_service_cycle - psx_cycle_count <= (uint64_t)g_psx_cyc_batch + 2 + slot_wait)
         return 0;
     uint32_t target = d->arg;
     unsigned rs = d->rs, rt = d->rt;
@@ -325,6 +326,9 @@ static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *
     if (rt) cpu->read_absorb[rt] = 0;
     psx_cyc_lds(cpu);
     if (d->op == 3) cpu->gpr[31] = pc + 8;
+    // Movie Assist also charges the delay slot. Its branch wait already
+    // published the pending batch and the reservation covers both charges.
+    psx_cycle_count += slot_wait;
     web_finish_alu(cpu, pc + 4, op, a, b, dst, dst, value);
     cpu->pc = target;
     return 1;
@@ -332,10 +336,11 @@ static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *
 
 // The result counts outer-loop instructions. A fused delay slot is counted
 // separately by the dispatcher, as in exec_delay_slot. Passing NULL forbids
-// transfers when the caller itself is executing a delay slot or movie stall.
-static __attribute__((noinline)) unsigned web_run_block(
+// transfers when the caller itself is executing a delay slot. Specialize
+// the zero-wait loop so ordinary gameplay has no movie bookkeeping.
+static inline __attribute__((always_inline)) unsigned web_run_timed(
         CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t stop,
-        unsigned budget, int *transfer) {
+        unsigned budget, int *transfer, unsigned wait) {
     static WebBlock blocks[WEB_BLOCK_COUNT];
     if (!budget || !web_can_start_run(pc)) return 0;
     WebBlock *block = &blocks[((pc >> 2) ^ (pc >> 12)) & (WEB_BLOCK_COUNT - 1)];
@@ -357,21 +362,55 @@ static __attribute__((noinline)) unsigned web_run_block(
             web_decode(d, pc, insn);
             block->valid = done + 1;
         }
+        // web_step charged the first wait through the device scheduler.
+        // Subsequent waits publish any RAM load batch as psx_advance_cycles
+        // would. Leave the entire next operation to web_step at a deadline.
+        const uint64_t before = psx_cycle_count;
+        const uint32_t pending = g_psx_cyc_batch, limit = g_psx_cyc_batch_limit;
+        if (wait && done) {
+            const uint64_t delta = (uint64_t)pending + wait;
+            if (delta + 1 >= psx_next_service_cycle - before) break;
+            psx_cycle_count += delta;
+            if (pending) g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+        }
+        int retired;
         if (d->op >= 0x20) {
-            if (!web_memory(cpu, pc, d)) break;
+            retired = web_memory(cpu, pc, d);
         } else if (d->op == 10 || d->op == 11 ||
                    (!d->op && (funct_field(insn) & ~1u) == 0x2a)) {
-            if (!web_compare_alu(cpu, pc, insn)) break;
+            retired = web_compare_alu(cpu, pc, insn);
         } else if ((d->op >= 2 && d->op <= 7) || insn == 0x03e00008u) {
-            if (transfer && web_branch_pair(cpu, pc, d)) {
+            if (transfer && web_branch_pair(cpu, pc, d, wait)) {
                 *transfer = 1;
-                ++done;
+                return done + 1;
+            }
+            retired = 0;
+        } else retired = web_basic_alu(cpu, pc, d);
+        if (!retired) {
+            // A rejected fast path has no side effects. Undo only our wait
+            // so the full decoder charges it exactly once on re-entry.
+            if (wait && done) {
+                psx_cycle_count = before;
+                g_psx_cyc_batch = pending;
+                g_psx_cyc_batch_limit = limit;
             }
             break;
-        } else if (!web_basic_alu(cpu, pc, d)) break;
+        }
         if (++done == budget) break;
         pc += 4;
         insn = fetch_word(pc & 0x1fffffffu);
     }
     return done;
+}
+
+static __attribute__((noinline)) unsigned web_run_block(
+        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t stop,
+        unsigned budget, int *transfer) {
+    return web_run_timed(cpu, pc, insn, stop, budget, transfer, 0);
+}
+
+static __attribute__((noinline)) unsigned web_run_movie(
+        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t stop,
+        unsigned budget, int *transfer, unsigned wait) {
+    return web_run_timed(cpu, pc, insn, stop, budget, transfer, wait);
 }

@@ -257,6 +257,69 @@ static void check_pairs(void) {
     puts("2,800 fused branch and call pairs, segment tags and fallbacks passed.");
 }
 
+// Compare every retired prefix to the old single-step Movie Assist cadence.
+// Start after the dispatcher's first wait. The full decoder is responsible
+// for the next rejected instruction, including its wait and any pending load.
+static void check_movie(void) {
+    const uint32_t pc = 0x8007d800;
+    const uint32_t program[] = {0x8d4b0000, 0x258cffff, 0x016c5826, 0x1580fffc, 0x256b0001};
+    uint8_t *code = ram + (pc & 0x1fffff);
+    g_psx_icache_active = 0;
+    unsigned pairs = 0, pending_rejects = 0;
+    for (unsigned wait = 1; wait <= 3; ++wait)
+    for (unsigned room = 1; room <= 40; ++room)
+    for (unsigned mode = 0; mode < 5; ++mode)
+    for (unsigned i = 0; i < 32; ++i) {
+        uint32_t ops[5];
+        memcpy(ops, program, sizeof ops);
+        if (mode == 1) ops[1] = 0xffffffff; // unknown after pending load
+        if (mode == 2) ops[4] = 0xad4b0000; // unsupported store slot
+        if (mode == 3) ops[0] = 0x254a0004; // straight arithmetic
+        if (mode == 4) ops[1] = 0x8d4b0004; // back-to-back loads
+        memcpy(code, ops, sizeof ops);
+        CPUState cpu = {0};
+        cpu.gpr[10] = 0x80100000;
+        cpu.gpr[12] = i & 1;
+        cpu.ld_which_t = i;
+        cpu.ld_absorb = i % 6;
+        cpu.read_absorb_which = i;
+        cpu.read_fudge = random_word();
+        for (int k=0; k<33; ++k) cpu.read_absorb[k] = random_word() >> 30;
+        CPUState ref = cpu;
+        psx_cycle_count = 100;
+        psx_next_service_cycle = 100 + room;
+        g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+        int transfer = 0;
+        const unsigned n = web_run_movie(&cpu, pc, ops[0], 0, 4, &transfer, wait);
+        const uint64_t end = psx_cycle_count;
+        const unsigned pending = g_psx_cyc_batch, limit = g_psx_cyc_batch_limit;
+        assert(n <= 4 && transfer == (n == 4) && end < psx_next_service_cycle);
+        if (mode == 1 && n == 1 && pending) ++pending_rejects;
+        if (mode == 1) assert(n <= 1);
+        if (mode == 2) assert(!transfer);
+        if (room == 40 && mode != 1 && mode != 2) assert(transfer);
+        psx_cycle_count = 100;
+        g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+        for (unsigned k = 0; k < n; ++k) {
+            if (k) psx_advance_cycles(wait);
+            if (k < 3) {
+                assert(web_run_linear(&ref, pc + 4*k, ops[k], 0, 1) == 1);
+            } else {
+                ++pairs;
+                interp_cyc_step(&ref, psx_cyc_dep_res_mask(ops[k]));
+                ref.pc = ref.gpr[12] ? pc : pc + 20;
+                psx_advance_cycles(wait);
+                assert(web_try_alu(&ref, pc + 16, ops[4]));
+            }
+        }
+        assert(!memcmp(&ref, &cpu, sizeof cpu));
+        assert(psx_cycle_count == end && g_psx_cyc_batch == pending &&
+               g_psx_cyc_batch_limit == limit);
+    }
+    assert(pairs && pending_rejects);
+    puts("19,200 Movie Assist prefixes, branch slots, pending loads and deadlines passed.");
+}
+
 static void check_narrow(void) {
     const uint32_t pc = 0x8007d800;
     CPUState cpu = {0};
@@ -473,5 +536,6 @@ int main(void) {
     check_runs();
     check_pairs();
     check_narrow();
+    check_movie();
     puts("86,016 integer operations, batch timing and fallback gates passed.");
 }

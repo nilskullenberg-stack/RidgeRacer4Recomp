@@ -263,6 +263,7 @@ to check for background load and warm-up effects.
 python3 web/test-disc-only.py build/hosted --benchmark movie --scale 2
 python3 web/test-disc-only.py build/hosted --benchmark busy
 python3 web/test-disc-only.py build/hosted --benchmark busy --assist
+python3 web/test-disc-only.py build/hosted --benchmark busy --assist --cpu-throttle 3
 python3 web/test-disc-only.py build/hosted --benchmark memory
 python3 web/test-disc-only.py build/hosted --benchmark calls
 python3 web/test-disc-only.py build/hosted --benchmark compare
@@ -276,6 +277,12 @@ so idle detection cannot fast-forward it. Run without assist to compare
 raw throughput at fixed work. With assist, compare instruction counts as
 well as speed. This test also switches the setting off and checks that
 normal timing returns. Neither test decodes actual video.
+
+If Movie Assist never activates, use `--cpu-throttle 3` to slow Chromium's
+main thread after boot. This leaves eight warm-up reports for the controller
+to settle. Check `movie_stall` and `instructions` for each sample. Compare
+runs at the same wait count to separate CPU savings from changes in guest
+work. Throttling is local to the benchmark session.
 
 These tests boot an original test program at the configured game entry PC.
 They verify that a JAL delay slot reads the new link, that J leaves the link
@@ -574,8 +581,11 @@ The disc interpreter groups consecutive integer operations and ordinary
 aligned RAM accesses within a page. It still checks each instruction's
 cache tag, timing and register dependencies. It fetches the next word
 after committing a store, so changes to code take effect immediately.
-Branches, return addresses and device deadlines end a run. Delay slots and
-movie wait states limit it to one instruction.
+Branches, return addresses and device deadlines end a run. Standalone
+delay slots still execute one instruction. Movie Assist can group safe
+operations, including a branch and its delay slot. Each instruction keeps
+its own wait. A failed fast path restores pending charges and leaves the
+next instruction to the regular scheduler.
 
 The short store path requires the standard memory callback and an ordinary
 application RAM address. Kernel memory, cache isolation, watched pages,

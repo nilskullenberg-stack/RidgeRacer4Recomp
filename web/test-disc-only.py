@@ -164,7 +164,7 @@ def write_test_disc(folder, workload=None):
     (folder / 'demo.cue').write_text('FILE "demo.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
 
 
-def check(root, folder, workload=None, scale=1, assist=False):
+def check(root, folder, workload=None, scale=1, assist=False, throttle=1):
     requests = []
     origin = 'https://player.test/'
     assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'apex.webp'}
@@ -241,12 +241,20 @@ def check(root, folder, workload=None, scale=1, assist=False):
                 values = {item['name']: item['value'] for item in metrics}
                 return values.get('ThreadTime'), values['Timestamp']
 
-            page.wait_for_function('samples.length >= 2', polling=50)
+            # An unconstrained browser may never enter Movie Assist. Apply
+            # pressure only after boot and leave time for all three steps.
+            if throttle > 1:
+                session.send('Emulation.setCPUThrottlingRate', {'rate': throttle})
+                page.evaluate('samples.length = 0')
+            warmup = 8 if throttle > 1 else 2
+            page.wait_for_function(f'samples.length >= {warmup}', polling=50)
             start_cpu, start_time = counters()
-            page.wait_for_function('samples.length >= 8', polling=50)
+            page.wait_for_function(f'samples.length >= {warmup + 6}', polling=50)
             end_cpu, end_time = counters()
+            if throttle > 1:
+                session.send('Emulation.setCPUThrottlingRate', {'rate': 1})
             session.detach()
-            samples = page.evaluate('samples.slice(2, 8)')
+            samples = page.evaluate('n => samples.slice(n,n+6)', warmup)
             names = ['fps', 'speed', 'queue_ms', 'underrun_ms', 'dropped_ms', 'gap_ms',
                      'work_ms', 'draw_ms', 'wait_ms', 'skipped', 'instructions']
             # Guest instruction counts per NTSC tick on the pinned runtime.
@@ -256,6 +264,11 @@ def check(root, folder, workload=None, scale=1, assist=False):
             elif assist:
                 assert all(row[13] == 0 and 90000 < row[10] < 286000 and
                            row[14] in range(4) for row in samples), samples
+                # With the additional wait on every instruction, including
+                # delay slots, the loop costs about 2 + wait cycles per word.
+                for previous, row in zip(samples, samples[1:]):
+                    if previous[14] == row[14]:
+                        assert abs(row[10] * (2 + row[14]) - 564480) < 5645, row
                 # Toggle off during playback. Allow the first mixed interval
                 # to retire, then require the full baseline CPU budget.
                 page.evaluate('''() => {
@@ -279,7 +292,7 @@ def check(root, folder, workload=None, scale=1, assist=False):
             surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
             assert surface[0] * 3 == surface[1] * 4 and surface[0] >= 320 * scale, surface
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
-            result = dict(workload=workload, scale=scale, canvas=surface,
+            result = dict(workload=workload, scale=scale, canvas=surface, throttle=throttle,
                           medians=medians, samples=samples)
             rate = 59.94 * sum(row[1] for row in samples) / len(samples)
             if (start_cpu is not None and end_cpu is not None and end_cpu > start_cpu
@@ -331,13 +344,17 @@ if __name__ == '__main__':
     parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'quads', 'poll', 'movie', 'busy'],
                         help='Report six steady-state samples after boot, using the configured entry PC')
     parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on the busy benchmark')
+    parser.add_argument('--cpu-throttle', default=1, type=int, choices=range(1, 7),
+                        help='Chromium CPU slowdown factor during a benchmark, after boot')
     args = parser.parse_args()
+    if args.cpu_throttle != 1 and not args.benchmark:
+        parser.error('--cpu-throttle requires --benchmark')
     if args.assist and args.benchmark != 'busy':
         parser.error('--assist requires --benchmark busy')
     if args.scale != 1 and not args.benchmark:
         parser.error('--scale requires --benchmark')
     with TemporaryDirectory() as tmp:
         write_test_disc(Path(tmp), args.benchmark)
-        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist)
+        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist, args.cpu_throttle)
         if not args.benchmark:
             print('Disc-only player booted the test program locally.')
