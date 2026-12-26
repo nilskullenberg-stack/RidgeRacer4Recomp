@@ -12,7 +12,13 @@ function installDisc(FS, files, names) {
   const limit = 4 * 1024 * 1024;
   const stats = {bytes:0, reads:0, hits:0, cached:0};
   FS.mkdirTree('/disc');
-  for (const [id, file] of files.entries()) {
+  // Give each track a disjoint range of integer keys. A sector read can
+  // touch the same page many times without allocating strings or moving
+  // the most recent entry to the back of the Map again.
+  let nextKey = 0, newest = -1;
+  for (const file of files) {
+    const base = nextKey;
+    nextKey += Math.ceil(file.size / pageSize);
     const name = names.get(file.name.toLowerCase()) || file.name;
     const node = FS.create('/disc/' + name, 0o444);
     node.usedBytes = file.size;
@@ -22,15 +28,15 @@ function installDisc(FS, files, names) {
       while (copied < length && position < file.size) {
         const page = Math.floor(position / pageSize);
         const start = page * pageSize;
-        const key = id + ':' + page;
+        const key = base + page;
         let data = cache.get(key);
         if (data) {
-          cache.delete(key);
+          if (newest !== key) cache.delete(key);
           ++stats.hits;
         } else {
           const sequential = previous >= 0 && previous + 1 === page;
           let count = 1;
-          while (sequential && count < 4 && !cache.has(id + ':' + (page + count))) ++count;
+          while (sequential && count < 4 && !cache.has(key + count)) ++count;
           const end = Math.min(file.size, start + count * pageSize);
           let batch;
           try {
@@ -53,15 +59,18 @@ function installDisc(FS, files, names) {
           // the bytes, even if one hot page of a batch stays in the LRU.
           data = batch.length <= pageSize ? batch : batch.slice(0, pageSize);
           for (let i = 1; i * pageSize < batch.length; ++i)
-            cache.set(id + ':' + (page + i), batch.slice(i * pageSize, (i + 1) * pageSize));
+            cache.set(key + i, batch.slice(i * pageSize, (i + 1) * pageSize));
         }
-        cache.set(key, data);
+        if (newest !== key) {
+          cache.set(key, data);
+          newest = key;
+        }
         const from = position - start;
         const n = Math.min(length - copied, data.length - from);
         target.set(data.subarray(from, from + n), offset + copied);
         position += n;
         copied += n;
-        previous = Math.floor((position - 1) / pageSize);
+        previous = page;
       }
       return copied;
     }

@@ -61,6 +61,13 @@ def check(root, folder, sdl):
             if (stats.reads !== 2 || stats.bytes !== n * 5) throw Error('Read-ahead failed');
             nodes['/disc/b.bin'].stream_ops.read(null, buf, 0, 3, 0);
             if (buf[0] !== 97 || buf[2] !== 99) throw Error('Wrong track');
+            // Page zero from two tracks must remain distinct even after
+            // repeated hits and after a partial final page is cached.
+            check(0, 4);
+            const before = stats.hits;
+            for (let i=0; i<64; ++i) check(i * 128, 256);
+            if (stats.hits !== before + 64 || stats.reads !== 3)
+                throw Error('Repeated sector reads missed');
             for (let page = 4; page <= 120; ++page) check(page * n, n);
             check(source.length, 7);
             const reads = stats.reads;

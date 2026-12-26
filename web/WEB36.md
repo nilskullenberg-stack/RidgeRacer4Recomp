@@ -118,3 +118,58 @@ Wide changes benefit when both edges can be established early. A single
 small change and scattered edits can cost more. The measurements cover
 the optional WebGL2 and WebGPU presenter code shared by both backends.
 They do not measure race speed, the SDL path or Apple hardware.
+
+## Web 3.6.2 · Movie Assist and disc reads
+
+Movie Assist used to disable the interpreter's short runs as soon as it
+added any wait cycles. The new path groups ordinary operations while
+charging each guest wait, including a branch's delay slot. Device deadlines
+still force a return to the scheduler. The Wasm interpreter tests compare
+19,200 cases against single stepping, including pending loads and failed
+fast paths. The normal zero-wait path has a separate compiled loop.
+
+### Reproducing the stress test
+
+Use the new test script against both staged builds. Keep one benchmark
+active at a time. For the cache test, supply the old bridge from Git.
+
+```sh
+python3 web/test-disc-only.py STAGE --benchmark busy --assist --cpu-throttle 3
+git show v3.6.1:web/worker-bridge.js > /tmp/r4-bridge-361.js
+node web/test-disc-cache.js /tmp/r4-bridge-361.js
+```
+
+The browser runs a synthetic RAM loop with a 24-bit display. Chromium
+applies a 3× CPU slowdown after boot. Each row covers six reports after
+eight warm-up intervals. FPS, queue depth and instructions per guest tick
+are medians. CPU time per tick uses Chromium thread counters. Missing
+and dropped audio are totals across each run's six reports.
+
+| Run order | Version | FPS | CPU ms/tick | Instructions/tick | Queue ms | Missing ms | Dropped ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3.6.1 | 19.1 | 43.9 | 112,940 | 141 | 792.4 | 0 |
+| 2 | 3.6.2 | 59.2 | 15.3 | 112,940 | 324 | 14.5 | 13.5 |
+| 3 | 3.6.2 | 39.3 | 22.9 | 112,940 | 155 | 55.1 | 0 |
+| 4 | 3.6.1 | 33.6 | 32.1 | 112,940 | 174 | 357.0 | 0 |
+
+The median wait was three cycles for each run. Run 3 started at two
+cycles for its first sample. Both comparisons used less thread time and
+reported fewer missing audio samples with the new build. Run 2 also
+buffered more audio and dropped 13.5 ms. Absolute speeds varied widely.
+These Linux results do not predict retail movie playback or MacBook race
+FPS. The synthetic program does not decode video. Each run also switched
+Movie Assist off and checked that normal instruction counts returned.
+
+### Streaming cache
+
+Low-memory mode now assigns each file its own range of integer page
+numbers. Repeated hits on the newest page skip the Map deletion and
+reinsertion. The 4 MiB limit and sector read-ahead stay the same.
+The isolated Node comparison reads 102,400 sectors from a warm cache per
+batch. It compares the median of seven batches after two warm-ups and
+checks returned bytes and cache statistics. This excludes storage latency.
+On this host the median fell from 59.11 to 26.60 ms for 102,400 cached
+reads. This saves about 0.32 microseconds per read. The larger gain for
+movies comes from the interpreter change. The browser streaming test also
+checked reads spanning pages, two tracks, EOF, eviction, the 4 MiB cap,
+and save/load on both the worklet and SDL paths.
