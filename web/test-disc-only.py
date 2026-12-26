@@ -288,6 +288,20 @@ def check(root, folder, workload=None, scale=1, assist=False):
                     1000 * (end_cpu - start_cpu) / ((end_time - start_time) * rate), 4)
             print(json.dumps(result), flush=True)
         if not workload:
+            # Check actual Wasm scanout, the overlay and the SDL return path.
+            if page.locator('#retina').count():
+                page.click('#graphics')
+                page.click('#retina')
+                page.keyboard.press('Escape')
+                page.wait_for_function("Module.presenter.status().backend === 'webgl2' && Module.sourceSize[2] === 2")
+                assert page.evaluate('Module.presenter.status().width') >= 1280
+                png = page.screenshot(timeout=15000)
+                r, g, b = Image.open(io.BytesIO(png)).convert('RGB').getpixel((600, 425))
+                assert g > 220 and max(r, b) < 25, (r, g, b)
+                page.click('#graphics')
+                page.click('#performance')
+                page.keyboard.press('Escape')
+                page.wait_for_function("Module.presenter.status().backend === 'sdl' && Module.sourceSize[2] === 1")
             # Save a real Wasm frame. This synthetic program fills the screen
             # green so an empty, stale or channel-swapped preview is detectable.
             page.click('#states')

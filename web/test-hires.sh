@@ -22,3 +22,9 @@ for name in pinned web; do
 done
 diff -u "$tmp/pinned.txt" "$tmp/web.txt"
 echo 'Matched 2x, 3x and 4x render output, native VRAM, mirror and dirty rows.'
+# Run the Web-only cache tests with the same SIMD paths as the comparison.
+emcc -O3 -msimd128 -mbulk-memory -sALLOW_MEMORY_GROWTH=1 \
+    -DPSX_ENABLE_BLOCK_CYCLES=1 -DPSX_NO_DEBUG_TOOLS=1 \
+    -Ipsxrecomp/runtime/include -I"$patched" -Ipsxrecomp/runtime/src \
+    web/test-scale.c -o "$tmp/scale.js"
+node "$tmp/scale.js"

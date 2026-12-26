@@ -9,6 +9,8 @@ uint64_t g_guest_store_count, g_mmio_access_count;
 int g_psx_call_bail, g_ls_suppress_record, g_ls_replay_active, g_ls_mode, g_precise_mode;
 int psx_netplay_active(void) { return 0; }
 int psx_selfcheck_enabled(void) { return 0; }
+static int pending;
+int savestate_pending(void) { return pending; }
 
 int main(void) {
     CPUState cpu = {0};
@@ -47,7 +49,9 @@ int main(void) {
     assert(s_idle_pc == pc && s_fast_maintenance == 3 && s_irq_path_entry == 3);
     for (unsigned i = 3; i < 63; ++i)
         assert(web_try_quiet_edge(&cpu, next + 4 * i));
+    pending = 1;
     assert(!web_try_quiet_edge(&cpu, next));
+    pending = 0;
     assert(s_fast_maintenance == 63 && s_irq_path_fast_none == 63);
     assert(psx_cycle_count == 100 && !g_idle_skip_cycles);
     // Multiples of 64 can have pending requests. The main handler must
@@ -76,5 +80,15 @@ int main(void) {
     assert(web_try_quiet_edge(&cpu, next + 4));
     assert(!s_idle_have_snap && !web_try_quiet_edge(&cpu, next + 4));
     assert(!g_idle_skip_cycles && psx_cycle_count == 100);
+    // Publish a deferred load batch at an ordinary quiet edge only when
+    // its last cycle falls strictly before the device deadline.
+    g_psx_cyc_batch = 6;
+    g_psx_cyc_batch_limit = 64;
+    psx_next_service_cycle = 106;
+    assert(!web_try_quiet_edge(&cpu, next));
+    assert(g_psx_cyc_batch == 6 && psx_cycle_count == 100);
+    psx_next_service_cycle = 107;
+    assert(web_try_quiet_edge(&cpu, next));
+    assert(psx_cycle_count == 106 && !g_psx_cyc_batch && !g_psx_cyc_batch_limit);
     puts("Branch, IRQ, idle and maintenance gates passed.");
 }

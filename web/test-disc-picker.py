@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 
 def check_picker(page):
     web = Path(__file__).parent
-    script = (web / 'disc-picker.js').read_text()
+    script = (web / 'performance.js').read_text() + (web / 'disc-picker.js').read_text()
     html = (web / 'shell.html').read_text().replace('{{{ SCRIPT }}}', f'<script>{script}</script>')
     page.route('http://localhost/**', lambda route: route.fulfill(body=html, content_type='text/html'))
     page.goto('http://localhost/')

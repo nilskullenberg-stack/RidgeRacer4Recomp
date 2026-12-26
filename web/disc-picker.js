@@ -30,7 +30,7 @@ async function readTrack(file, status) {
 function pickDisc(retry) {
   // Runtime validation rejected the previous disc. Drop it before waiting
   // for another selection, even if the user leaves the picker open.
-  if (retry) clearDisc();
+  if (retry && !Module.streamDisc) clearDisc();
   if (!earlyDisc) return showDiscPicker(retry);
   const selection = earlyDisc;
   earlyDisc = null;
@@ -116,13 +116,16 @@ function showDiscPicker(retry, ready) {
           status.textContent = 'Preparing the player…';
           await ready;
         }
-        FS.mkdirTree('/disc');
-        clearDisc();
-        writing = true;
-        for (const file of files) {
-          status.textContent = 'Loading ' + file.name;
-          const bytes = await readTrack(file, status);
-          FS.writeFile('/disc/' + (names.get(file.name.toLowerCase()) || file.name), bytes, {canOwn: true});
+        if (Module.streamDisc) Module.streamDisc(files, names);
+        else {
+          FS.mkdirTree('/disc');
+          clearDisc();
+          writing = true;
+          for (const file of files) {
+            status.textContent = 'Loading ' + file.name;
+            const bytes = await readTrack(file, status);
+            FS.writeFile('/disc/' + (names.get(file.name.toLowerCase()) || file.name), bytes, {canOwn: true});
+          }
         }
         garage.ondragover = garage.ondragleave = garage.ondrop = null;
         area.className = '';
@@ -210,7 +213,11 @@ function showDiscPicker(retry, ready) {
   byId('reset').onclick = () => { keys = defaults.slice(); save(); };
   byId('done').onclick = () => panel.close();
   // Keep the v1 key so personal display, audio and overlay choices migrate.
-  const videoKey = 'r4.graphics.v1';
+  Module.web36 = true;
+  const streaming = new URLSearchParams(location.search).get('worker') === '1' &&
+    !!Module.canvas.transferControlToOffscreen && typeof Worker !== 'undefined' &&
+    !!document.currentScript?.src && !document.currentScript.src.startsWith('blob:');
+  const videoKey = streaming ? 'r4.graphics.stream.v1' : 'r4.graphics.v1';
   const scale = byId('scale');
   const edge = byId('edge');
   const filters = ['linear', 'textures', 'blend', 'allFrames'].map(byId);
@@ -232,7 +239,18 @@ function showDiscPicker(retry, ready) {
   const scanlines = byId('scanlines');
   // Scale, SDL filter flags, browser-only smoothing. Picture and audio are
   // independent, so switching a rendering preset preserves calibration.
+  const backend = byId('upscale'), outputScale = byId('outputScale'), sharp = byId('sharpen');
+  const aa = byId('gpuAA'), dither = byId('gpuDither');
+  let profile = '';
+  if (byId('memoryMode') && streaming) {
+    for (const el of [backend, outputScale, sharp, aa, dither, byId('retina'), byId('retinaPlus')])
+      el.disabled = true;
+    byId('memoryMode').textContent = 'Standard mode ↗';
+    byId('memoryMode').href = './';
+    byId('gpuStatus').textContent = 'Streaming uses standard output. Switch to standard mode for GPU upscaling.';
+  }
   const presets = {
+    automatic: [3, 0, true], battery: [1, 1, false], retina: [2, 0, true], retinaPlus: [3, 0, true],
     performance: [1, 1, false], classic: [1, 0, false], crisp: [1, 0, true],
     hd: [2, 0, true], quality: [2, 3, false], ultra: [3, 0, true],
     cinema: [3, 3, false], maximum: [4, 0, true]
@@ -248,7 +266,7 @@ function showDiscPicker(retry, ready) {
 </select></label>
 <p id="detailNote"></p>
 <details><summary>Custom PNG replacements</summary>
-<p>Play with HD textures on to collect pages. Save a template, edit it at 512×512 and keep its filename. Choose up to 32 PNGs together for this tab.</p>
+<p>Play with HD textures on to collect pages. Save a template, edit it at 512×512 and keep its filename. Choose up to 64 PNGs together for this tab.</p>
 <label>Recent page<select id="texturePage"></select></label>
 <div class="files"><button id="savePage" disabled>Save template</button>
 <label class="import">Load pack<input id="packFiles" style="width:100%;height:100%" type="file" accept="image/png" multiple></label>
@@ -314,7 +332,7 @@ function showDiscPicker(retry, ready) {
     if (!files.length) return;
     packFiles.disabled = byId('clearPack').disabled = true;
     try {
-      if (files.length > 32) throw Error();
+      if (files.length > 64) throw Error();
       const pack = new Map();
       for (const file of files) {
         const match = /^r4-([a-f0-9]{8})\.png$/i.exec(file.name);
@@ -338,13 +356,13 @@ function showDiscPicker(retry, ready) {
         pack.set(match[1].toLowerCase(), art);
       }
       replacements = pack;
-      Module['reloadPack'] = true;
+      Module['reloadPack'] = true; Module.sendPack?.(replacements);
       if (!Number(lod.value)) lod.value = '2';
       filters[1].checked = false;
       updateVideo();
       packStatus.textContent = pack.size + ' HD pages loaded for this tab. Waiting for a match.';
     } catch {
-      packStatus.textContent = 'Choose up to 32 exported 512×512 PNGs with their original names. Pack unchanged.';
+      packStatus.textContent = 'Choose up to 64 exported 512×512 PNGs with their original names. Pack unchanged.';
     } finally {
       packFiles.value = '';
       packFiles.disabled = byId('clearPack').disabled = false;
@@ -352,7 +370,7 @@ function showDiscPicker(retry, ready) {
   };
   byId('clearPack').onclick = () => {
     replacements.clear();
-    Module['reloadPack'] = true;
+    Module['reloadPack'] = true; Module.sendPack?.(replacements);
     packStatus.textContent = 'Custom pack removed.';
   };
   let runningScale, revision, previewTimer;
@@ -360,134 +378,17 @@ function showDiscPicker(retry, ready) {
   const autoScale = byId('autoScale');
   // Compare live, foreground gameplay. Keep trial scales out of persistent settings.
   const bench = byId('calibrate');
-  const stop = byId('stopTest');
-  let trial = null;
-  function requestTrialScale(size) {
-    Module['requestedScale'] = size;
-    Module['videoFlags'] = (trial.flags & 63) | (size > 1 && !filters[1].checked ? Number(lod.value) << 6 : 0);
-    trial.size = size;
-    trial.samples = [];
-    trial.warm = true;
-    stop.textContent = 'Testing ' + size + '× · Stop';
-  }
-  function endTest(message) {
-    const run = trial;
-    trial = null;
-    stop.hidden = true;
-    Module['requestedScale'] = run.original;
-    Module['videoFlags'] = run.flags;
-    low = high = 0;
-    settle = 5;
-    const rows = run.rows;
-    const pass = rows.filter(r => r.stable).pop();
-    const pick = pass ? pass.scale : 1;
-    const apply = byId('applyTest');
-    apply.hidden = !rows.length;
-    apply.textContent = 'Use ' + pick + '×';
-    apply.onclick = () => {
-      scale.value = String(pick);
-      autoScale.checked = false;
-      updateVideo();
-      apply.hidden = true;
-    };
-    byId('testResult').textContent = message || (pass ? 'Recommended scale · ' + pick + '×'
-      : 'No scale held full speed. Try 1× and check the expanded meter.');
-    byId('testRows').textContent = rows.map(r => r.scale + '×   ' + r.speed + '% speed   ' +
-      r.fps + ' FPS   ' + r.missing + ' ms gaps').join('\n');
-    const download = byId('exportTest');
-    download.hidden = !rows.length;
-    download.onclick = () => {
-      const a = document.createElement('a');
-      a.download = 'r4-benchmark.json';
-      a.href = URL.createObjectURL(new Blob([JSON.stringify({revision, flags:run.flags, rows}, null, 2)],
-        {type:'application/json'}));
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    };
-    updateVideo();
-  }
-  if (bench && stop) {
-    byId('benchmark').hidden = false;
-    bench.onclick = () => {
-      if (!runningScale || runningScale !== Module['requestedScale'] || trial) return;
-      trial = {original:runningScale, flags:Module['videoFlags'], rows:[]};
-      if (!Module['sourceSize']?.[3]) requestTrialScale(1);
-      else stop.textContent = 'Waiting for gameplay · Stop';
-      stop.hidden = false;
-      panel.close();
-    };
-    stop.onclick = () => {
-      if (trial) endTest('Stopped. Original settings restored.');
-      showPage('video');
-    };
-    document.addEventListener('visibilitychange', () => {
-      if (trial && document.hidden) trial.warm = true;
-    });
-    Module['benchmarkFrame'] = (fps,speed,fill,missing,dropped,gap,work,draw,wait,skipped,interpreted,decode) => {
-      if (!trial) return false;
-      const s = Module['sourceSize'];
-      if (!trial.size && s && !s[3] && !document.hidden) requestTrialScale(1);
-      if (document.hidden || !s || s[3] || s[2] !== trial.size || runningScale !== trial.size ||
-          !Number.isFinite(speed + work + draw + fps + missing)) {
-        trial.warm = true;
-        stop.textContent = s?.[3] ? 'Waiting for gameplay · Stop' : 'Preparing ' + trial.size + '× · Stop';
-        return true;
-      }
-      if (trial.warm) {
-        trial.warm = false;
-        stop.textContent = 'Testing ' + trial.size + '× · Stop';
-        return true;
-      }
-      const samples = trial.samples;
-      samples.push({fps,speed,queueMs:fill,underrunMs:missing,droppedMs:dropped,maxGapMs:gap,
-        workMs:work,drawMs:draw,waitMs:wait,skipped,interpreted,decodeMs:decode,
-        p95Ms:Module['frameP95'],audioRate:Module['audioRate'],stretch:!!Module['stretchActive']});
-      stop.textContent = 'Testing ' + trial.size + '× · ' + samples.length + '/5 · Stop';
-      if (samples.length < 5) return true;
-      const sum = key => samples.reduce((n,r) => n + r[key], 0);
-      const stable = samples.every(r => r.speed >= .97 && r.underrunMs === 0 && !r.skipped &&
-        (!r.audioRate || r.audioRate >= .97)) && sum('speed') >= 4.925;
-      trial.rows.push({scale:trial.size, fps:+(sum('fps')/5).toFixed(1),
-        speed:Math.round(sum('speed')*20),missing:+sum('underrunMs').toFixed(1),stable,samples});
-      if (trial.size < 4 && sum('speed') >= 4) requestTrialScale(trial.size+1);
-      else {
-        endTest();
-        showPage('video');
-        byId('benchmark').scrollIntoView({block:'nearest'});
-      }
-      return true;
-    };
-  }
-  let ceiling, dynamic, low = 0, high = 0, settle = 0;
-  if (autoScale) {
-    byId('adaptiveBox').hidden = false;
-    autoScale.onchange = () => updateVideo();
-    Module['tuneResolution'] = (speed, work, draw, skipped, source) => {
-      if (!dynamic || !runningScale || runningScale !== Module['requestedScale'] ||
-          document.hidden || panel.open || !source || source[3] ||
-          source[2] !== runningScale || !Number.isFinite(work + draw)) {
-        low = high = 0;
-        return;
-      }
-      if (settle > 0) { --settle; return; }
-      // One sample per second. Avoid reallocating for brief stalls, and
-      // require enough headroom for the larger pixel count before upgrading.
-      const cost = work + draw;
-      // React to two severe misses but ignore one isolated stall.
-      low = speed < .94 && cost > 15 ? low + (speed < .70 ? 1.5 : 1) : 0;
-      high = !skipped && speed >= .99 &&
-        cost * ((runningScale + 1) / runningScale) ** 2 < 15 ? high + 1 : 0;
-      const next = low >= 3 ? Math.max(2, runningScale - 1) :
-        high >= 8 ? Math.min(ceiling, runningScale + 1) : runningScale;
-      if (next !== runningScale) {
-        low = high = 0;
-        settle = 5;
-        Module['requestedScale'] = next;
-      }
-    };
-  }
+  const perf = installPerformance(Module, {byId, panel, showPage, scale, lod, filters, autoScale, updateVideo, running:()=>runningScale, revision:()=>revision});
   Module['liveVideo'] = true;
   function setVideo(value) {
+    profile = Object.hasOwn(presets, value.profile) ? value.profile : '';
+    if (backend) {
+      backend.value = !streaming && ['webgl2','webgpu'].includes(value.backend) ? value.backend : 'off';
+      outputScale.value = [1.5,2,2.5,3,4].includes(value.outputScale) ? value.outputScale : 4;
+      sharp.value = value.sharp ?? 35;
+      aa.checked = !!value.aa;
+      dither.checked = !!value.dither;
+    }
     if (volume) volume.value = Number.isFinite(value.volume) ? value.volume : 100;
     lod.value = [1,2,3].includes(value.lod) ? String(value.lod) : "0";
     if (autoScale) autoScale.checked = value.autoScale === true;
@@ -513,16 +414,13 @@ function showDiscPicker(retry, ready) {
     byId('detailNote').textContent = detail && (size === 1 || filters[1].checked)
       ? 'HD paused. Choose 2× or higher and turn off bilinear filtering.'
       : 'Generate sharper edges locally on visible indexed textures. Longer range can cost speed. Object draw distance stays the same.';
-    const enabled = size > 2 && !!autoScale?.checked;
-    if (ceiling !== size || enabled !== dynamic || failed) {
-      ceiling = size;
-      dynamic = enabled;
-      low = high = settle = 0;
-      Module['requestedScale'] = size;
-    }
+    const enabled = size > 1 && !!autoScale?.checked;
+    const dynamic = perf.configure(size,enabled,failed);
     if (autoScale) {
-      autoScale.disabled = size < 3;
-      byId('autoStatus').textContent = dynamic ? '2× – ' + size + '×' : 'Fixed';
+      if (size === 1) autoScale.checked = false;
+      if (!enabled && profile === 'automatic') profile = '';
+      autoScale.disabled = size < 2;
+      byId('autoStatus').textContent = dynamic ? '1× – ' + size + '×' : 'Fixed';
     }
     Module['movieAssist'] = movieAssist.checked;
     Module['adaptiveAudio'] = adaptiveAudio.checked;
@@ -545,17 +443,31 @@ function showDiscPicker(retry, ready) {
       }
     }
     canvas.style.filter = picture.join(' ').trim() || 'none';
+    Module.battery = profile === 'battery' && size === 1;
+    if (backend) {
+      Object.assign(values, {profile, backend:backend.value, outputScale:+outputScale.value,
+        sharp:+sharp.value, aa:aa.checked, dither:dither.checked});
+      for (const el of [outputScale, sharp, aa, dither]) el.disabled = streaming || backend.value === 'off';
+      if (!streaming && backend.value === 'off')
+        byId('gpuStatus').textContent = 'Choose WebGL 2 or WebGPU to upscale the picture. Internal scale controls 3D detail.';
+      byId('sharpValue').value = sharp.value + '%';
+      Module.presenter?.configure({...values, scale:values.outputScale, sharp:values.sharp / 100});
+    }
     byId('raster').hidden = !scanlines.checked;
     byId('meter').hidden = !showMeter.checked || !byId('meter').textContent;
     for (const [id, [factor, bits, smooth]] of Object.entries(presets)) {
-      byId(id).setAttribute('aria-pressed', size === factor && flags === bits && smooth === edge.checked);
+      if (!byId(id)) continue;
+      const special = ['automatic','battery','retina','retinaPlus'];
+      const match = special.includes(profile) || special.includes(id) ? profile === id :
+        !dynamic && (!backend || backend.value === 'off');
+      byId(id).setAttribute('aria-pressed', match && size === factor && flags === bits && smooth === edge.checked);
     }
     if (bench) bench.disabled = !runningScale || runningScale !== Module['requestedScale'];
     const pending = runningScale && runningScale !== Module['requestedScale'];
     byId('compare').disabled = !runningScale || !!pending || size === 1;
     byId('cost').textContent = size === 1 ? 'Original 3D resolution' : size * size + '× as many 3D pixels';
     let note = failed ? 'Could not allocate the selected resolution. Using ' + size + '×.'
-      : pending ? 'Switching to ' + size + '×…'
+      : pending ? 'Switching to ' + Module.requestedScale + '×…'
       : runningScale ? 'Active resolution · ' + runningScale + '×' : 'Starts at ' + size + '×. You can change it during play.';
     if (revision) note += ' · Build ' + revision;
     try { localStorage.setItem(videoKey, JSON.stringify(values)); }
@@ -567,15 +479,62 @@ function showDiscPicker(retry, ready) {
     if (saved.edge === undefined) saved.edge = localStorage.getItem('r4.edge') === '1';
     setVideo(saved);
   } catch { setVideo({}); }
-  for (const control of [lod, scale, color, showMeter, adaptiveAudio, movieAssist, scanlines, edge, ...filters])
+  for (const control of [backend, outputScale, sharp, aa, dither, scale, lod, ...filters])
+    control?.addEventListener('change', () => { profile = ''; updateVideo(); });
+  for (const control of [ color, showMeter, adaptiveAudio, movieAssist, scanlines, edge])
     control.onchange = () => updateVideo();
   for (const el of levels) el.oninput = () => updateVideo();
   for (const [id, [factor, bits, smooth]] of Object.entries(presets)) {
+    if (!byId(id)) continue;
     byId(id).onclick = () => {
+      profile = id;
+      if (autoScale) autoScale.checked = id === 'automatic';
+      if (backend) {
+        backend.value = id.startsWith('retina') ? 'webgl2' : 'off';
+        outputScale.value = '4';
+        sharp.value = '35';
+        aa.checked = id === 'retinaPlus';
+        dither.checked = false;
+      }
       scale.value = String(factor);
       edge.checked = smooth;
       filters.forEach((el, i) => { el.checked = !!(bits & (1 << i)); });
       updateVideo();
+    };
+  }
+  // The disc player can detect movie scanout but cannot reliably distinguish
+  // a race from its menus. Use explicit recall to avoid surprise reallocations.
+  if (byId('sceneProfiles')) {
+    byId('sceneProfiles').hidden = false;
+    const scene = byId('scene'), status = byId('sceneStatus'), recall = byId('recallScene');
+    const key = () => videoKey + '.' + scene.value;
+    const name = () => scene.selectedOptions[0].textContent;
+    function readLook() {
+      try { return JSON.parse(localStorage.getItem(key())); }
+      catch { return null; }
+    }
+    scene.onchange = () => {
+      recall.disabled = !readLook();
+      status.textContent = recall.disabled ? 'No saved look for ' + name() + '.' : 'Ready to apply · ' + name();
+    };
+    recall.disabled = !readLook();
+    byId('rememberScene').onclick = () => {
+      try {
+        const current = JSON.parse(localStorage.getItem(videoKey));
+        if (!current) throw Error();
+        for (const k of ['volume','showMeter','adaptiveAudio','preservePitch','movieAssist']) delete current[k];
+        localStorage.setItem(key(), JSON.stringify(current));
+        recall.disabled = false;
+        status.textContent = 'Saved · ' + name();
+      } catch { status.textContent = 'Browser storage unavailable.'; }
+    };
+    recall.onclick = () => {
+      const look = readLook();
+      if (!look) return scene.onchange();
+      setVideo({...look,volume:Module.masterVolume,showMeter:showMeter.checked,
+        adaptiveAudio:adaptiveAudio.checked,preservePitch:pitch?.checked,movieAssist:movieAssist.checked});
+      updateVideo();
+      status.textContent = 'Applied · ' + name();
     };
   }
   byId('restoreVideo').onclick = () => { setVideo({}); updateVideo(); };
@@ -584,8 +543,7 @@ function showDiscPicker(retry, ready) {
     revision = build;
     runningScale = actualScale;
     const failed = actualScale !== Module['requestedScale'];
-    if (trial && !failed) return;
-    if (trial) endTest('Test stopped. The requested resolution was unavailable.');
+    if (perf.active(failed)) return;
     if (failed && autoScale) autoScale.checked = false;
     if (failed) scale.value = String(actualScale);
     updateVideo(failed);
@@ -617,7 +575,7 @@ function showDiscPicker(retry, ready) {
   updateVideo();
 
   function showPage(page) {
-    if (trial) endTest("Stopped. Original settings restored.");
+    perf.stop();
     pending = -1;
     for (const name of ['state', 'key', 'video']) {
       byId(name + 'Page').hidden = page !== name;
@@ -642,7 +600,7 @@ function showDiscPicker(retry, ready) {
   const paths = [];
   const dates = [], previews = [];
   let database, busy, command = 0, canLoad = false;
-  function drawSlots() {
+  function drawSlots() { perf.slots(paths,dates,canLoad && !busy, i=>requestState(i,true));
     const list = byId('slots');
     list.replaceChildren();
     paths.forEach((path, i) => {
@@ -673,7 +631,7 @@ function showDiscPicker(retry, ready) {
     });
     if (!canLoad) result.textContent += ' Loading requires the HLE scheduler.';
   }
-  function finishState(message) {
+  function finishState(message,ok=false) { if (busy?.load) perf.loaded(busy.i, ok);
     busy = null;
     result.textContent = message;
     drawSlots();
@@ -691,10 +649,15 @@ function showDiscPicker(retry, ready) {
     try {
       const read = database.transaction('data').objectStore('data').get(paths[i]);
       read.onerror = () => finishState('Could not read this save.');
-      read.onsuccess = () => {
+      read.onsuccess = async () => {
         try {
-          if (!read.result?.length) throw new Error('Missing snapshot');
-          FS.writeFile(paths[i], read.result, {canOwn: true});
+          let snapshot = read.result;
+          if (snapshot?.gzip) {
+            const stream = snapshot.gzip.stream().pipeThrough(new DecompressionStream('gzip'));
+            snapshot = new Uint8Array(await new Response(stream).arrayBuffer());
+          }
+          if (!snapshot?.length) throw new Error('Missing snapshot');
+          FS.writeFile(paths[i], snapshot, {canOwn: true});
           command = -(i + 1);
         } catch { finishState('Could not prepare this save.'); }
       };
@@ -765,19 +728,26 @@ function showDiscPicker(retry, ready) {
       command = 0;
       return next;
     },
-    complete(load, i, ok) {
+    async complete(load, i, ok) {
       if (!busy || busy.i !== i || busy.load !== !!load) return;
       if (!ok || load) releaseSnapshot(i);
       if (!ok) return finishState(load ? 'Load failed. Check game and build compatibility.' : 'Save failed.');
       if (load) {
-        return finishState('Loaded slot ' + (i + 1) + '.');
+        return finishState('Loaded slot ' + (i + 1) + '.', true);
       }
       const failed = () => {
         releaseSnapshot(i);
         finishState('Could not store the save. Check available browser storage.');
       };
       try {
-        const bytes = FS.readFile(paths[i]);
+        let bytes = FS.readFile(paths[i]);
+        if (bytes.length > 65536 && typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined') {
+          try {
+            const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+            const gzip = await new Response(stream).blob();
+            if (gzip.size < bytes.length) bytes = {gzip};
+          } catch { /* Keep the original snapshot on compression failure. */ }
+        }
         const now = Date.now();
         const tx = database.transaction(['data', 'dates'], 'readwrite');
         tx.onabort = failed;
@@ -891,6 +861,7 @@ function showDiscPicker(retry, ready) {
     for (const name of ['gamepadconnected','gamepaddisconnected'])
       window.addEventListener(name, describePads);
     Module['readPads'] = () => {
+      if (Module.benchmarkReplay) { Module.secondPad = -1; return 65535; }
       const mode = players.value;
       let one = 0, two = 0;
       if (!panel.open && !document.hidden && document.hasFocus()) {

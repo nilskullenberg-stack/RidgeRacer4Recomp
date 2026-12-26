@@ -1,8 +1,40 @@
 # Play locally
 
-Web 3.2 supports the US single-track disc (SLUS-00797). Use desktop Chrome
+Web 3.6 supports the US single-track disc (SLUS-00797). Use desktop Chrome
 or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
 Use a fresh checkout so existing generated code and saves stay intact.
+
+## Web 3.6 · Quick setup
+
+- Start with **Balanced** on an M2. Try **Retina** for a sharper picture
+  without paying for 4× software rasterization. **Retina Plus** starts at
+  3× and smooths edges. **Ultra** renders at 4× internally.
+- **Battery Saver** limits eligible display updates to about 30 per second
+  at full speed. Simulation, input and sound keep running. It exempts
+  24-bit movies and forced updates. **Automatic** starts at 3×.
+- **Graphics → Advanced** holds display processing, fractional output scales,
+  sharpening and manual profiles for menus, races and movies. Save and apply
+  each look separately. Applying a look preserves audio and controls.
+- For less memory use, click **Low-memory mode** before selecting files.
+  This opens a fresh page. A worker runs the CPU and keeps up to 4 MiB of
+  track data. Standard output replaces GPU processing in this mode.
+  Use **Standard mode** to return. Each mode stores its own preferences.
+- On supported secure hosts, **Save player offline** caches the player,
+  two cover images and notices. After confirmation reopen the same URL.
+  Keep your own BIN/CUE. Browser storage may be evicted. Close all player
+  tabs to let a downloaded update take over.
+- Expand the meter to see estimated load, slow frames and audio pressure.
+  Software rendering counts toward work. The CPU label is an estimate.
+  Use the extended test with the same save slot for more reliable comparisons.
+  It reloads that slot before each scale and replaces unsaved progress.
+- The audio thread uses AudioWorklet when available, with SDL fallback.
+  The output reserve adapts to callback gaps. This cannot restore time
+  lost when the emulated CPU falls behind. Save states use gzip when
+  supported, and existing uncompressed slots remain readable.
+  Older players cannot load compressed slots. Use a separate slot if you
+  want to keep a save compatible with the previous player.
+
+See [implementation and validation](WEB36.md) for test scope and remaining work.
 
 ## Web 3.2 · Audio
 
@@ -40,9 +72,10 @@ The renderer compares HD cache rows in 64-byte groups on WebAssembly SIMD.
 
 ## Adaptive resolution and telemetry
 
-- For 3× and 4×, **Graphics → Adaptive resolution** treats your selected
-  scale as a ceiling. After three slow reports (two below 70% speed) it steps down one level, to
-  a minimum of 2×. A five-report cooldown and eight consecutive reports
+- For 2× through 4×, **Graphics → Adaptive resolution** treats your selected
+  scale as a ceiling. After three slow reports (two below 70% speed) it first reduces texture detail,
+  filtering or blending. Where rendering pressure is likely it can reduce
+  the internal scale one level at a time, down to 1×. A five-report cooldown and eight consecutive reports
   with enough headroom guard against repeated resizing. It pauses adjustment
   in menus opened with F2, during comparisons and during 24-bit movies.
   The lower scale is temporary. Disable the checkbox for a fixed scale.
@@ -399,18 +432,22 @@ game continues running during the comparison.
 
 | Preset | 3D scale | Sampling |
 | --- | --- | --- |
+| Automatic | 1–3× | Adaptive effects and resolution |
+| Battery Saver | 1× | Alternate eligible display updates |
 | Performance | 1× | Smooth |
+| Retina | 2× | GPU upscale to 4× |
+| Retina Plus | 3× | GPU upscale to 4× with edge smoothing |
 | Pixel sharp | 1× | Nearest |
 | Crisp | 1× | Retina fit |
 | Balanced | 2× | Retina fit |
 | High detail | 2× | Bilinear textures and smooth display |
-| Ultra | 3× | Retina fit |
+| High | 3× | Retina fit |
 | Cinema | 3× | Bilinear textures and smooth display |
-| Maximum | 4× | Retina fit |
+| Ultra | 4× | Retina fit |
 | Ultra HD | 3× | Retina fit and Extended texture LOD |
 | Maximum HD | 4× | Retina fit and All distances texture LOD |
 
-The two HD presets appear when the loaded player supports texture LOD.
+The two HD presets appear under **Advanced → More presets** when the loaded player supports texture LOD.
 Pixel sharp, Crisp, High detail and Cinema are under **Advanced → More presets**.
 
 The Graphics panel and expanded meter show the source frame and canvas
@@ -422,19 +459,19 @@ only the last resize. Higher scales rasterize 4, 9 or 16 times as many
 pixels. Movies retain their original detail, as do pre-rendered backgrounds
 and texture artwork. Choose Crisp if the speed drops or audio breaks up.
 
-For the sharpest 4× mode, choose **Maximum**. Its Retina fit uses the
+For the sharpest 4× mode, choose **Ultra**. Its Retina fit uses the
 browser for the final resize. Leave bilinear texture filtering off for
 the faster nearest-texel path. The renderer keeps the full 4× grid and
 uses WebAssembly SIMD for eligible triangles and display conversion.
 Compare the same stretch of track at each setting. Click the meter and
 watch **speed**, **Work**, **Draw** and the audio queue. The scale shown
 in Graphics reflects the actual renderer, even when presentations are
-skipped. If speed remains below 100%, try **Ultra** at 3×.
+skipped. If speed remains below 100%, try **High** at 3×.
 
 ### HD textures and texture LOD
 
-Rebuild the player to get **Graphics → Advanced → HD texture pack**. Choose **Ultra**
-or **Maximum**, leave bilinear texture filtering off, then select an option
+Open **Graphics → Advanced → HD texture pack**. Choose **High**
+or **Ultra**, leave bilinear texture filtering off, then select an option
 under **Texture LOD**. Original is the default. Nearby and Extended apply
 2× edge-aware enlargement when a source texel covers at least one or
 one-quarter of a native screen pixel respectively. All distances removes
@@ -450,7 +487,7 @@ source. To add detail, open **Custom PNG replacements** during a race.
    template contains the original page enlarged with nearest sampling.
 2. Edit the artwork you want to replace, keeping the dimensions and the
    filename (for example, `r4-0123abcd.png`).
-3. Choose **Load pack** and select up to 32 such PNG files together,
+3. Choose **Load pack** and select up to 64 such PNG files together,
    each at most 2 MiB. A successful import replaces the previous set.
    Transparent areas retain original texels. Original cutouts and
    semi-transparency flags are preserved. **Clear pack** removes the
@@ -458,9 +495,10 @@ source. To add detail, open **Custom PNG replacements** during a race.
 
 Only eligible 4-bit and 8-bit indexed triangles in the high-resolution
 mirror use these pages. Sprites, movies, wrapped pages, texture windows
-and 1× rendering keep the regular renderer. The cache holds 12 pages,
-builds at most two per frame and checks each page on first use each frame.
-Changes later in that frame can appear one frame late. Uncached surfaces
+and 1× rendering keep the regular renderer. The cache holds 24 pages,
+builds at most two per frame and evicts pages after 180 unused frames.
+Writes invalidate overlapping texture and palette data. A filtered 256×256
+level reduces shimmer on distant surfaces. Uncached surfaces
 use original textures. Page IDs hash all decoded pixels, so a palette
 change or other artwork on the same page can prevent a match. The player
 keeps up to 32 recent templates locally in memory.

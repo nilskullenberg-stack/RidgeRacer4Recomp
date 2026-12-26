@@ -74,13 +74,25 @@ if(EMSCRIPTEN)
     -mbulk-memory -msimd128
     -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536
     --shell-file "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
-    --pre-js "${CMAKE_CURRENT_SOURCE_DIR}/web/disc-picker.js"
+    "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/audio.js\""
+    "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/worker-bridge.js\""
+    "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/presenter.js\""
+    "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/performance.js\""
+    "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/disc-picker.js\""
+    "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/worker-runtime.js\""
+    "SHELL:--extern-post-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/worker-end.js\""
     -sSTACK_SIZE=8388608 -sMINIFY_HTML=0
     -fexceptions -sUSE_SDL=2 -sUSE_WEBGL2=1 -sFULL_ES3=1 -sALLOW_MEMORY_GROWTH=1
     "SHELL:--preload-file \"${PSXRECOMP_BUNDLED_BIOS_SOURCE}@/${PSXRECOMP_BUNDLED_BIOS_PATH}\""
     "SHELL:--preload-file \"${CMAKE_CURRENT_SOURCE_DIR}/game.toml@/game.toml\"")
   set_property(TARGET psx-runtime APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/audio.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/worker-bridge.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/presenter.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/performance.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/disc-picker.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/worker-runtime.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/worker-end.js"
     "${PSXRECOMP_BUNDLED_BIOS_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/game.toml")
 endif()

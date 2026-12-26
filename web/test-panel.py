@@ -184,7 +184,7 @@ def check_pads(page):
 
 def check_panel(page):
     web = Path(__file__).parent
-    script = (web / "disc-picker.js").read_text(encoding="utf-8")
+    script = (web / "performance.js").read_text() + (web / "disc-picker.js").read_text(encoding="utf-8")
     check_launch(page, web, script)
     html = (web / "shell.html").read_text(encoding="utf-8")
     html = html.replace("{{{ SCRIPT }}}", f"<script>{script}</script>")
@@ -209,13 +209,26 @@ def check_panel(page):
     page.evaluate("Module.whenVisible()")
     page.click("#graphics")
     assert page.evaluate("Module.videoFlags") == 1
-    assert page.locator("#standardPresets button:visible").count() == 6
+    assert page.locator("#standardPresets button:visible").count() == 8
+    page.click('#battery')
+    assert page.evaluate('Module.battery && Module.reportFrame(60,1,130,0,0,40,6,1,9,0) === 2')
+    page.click('#automatic')
+    assert page.evaluate('!Module.battery && Module.requestedScale === 3')
+    assert page.is_checked('#autoScale')
+    page.click('#retina')
+    page.click('#advancedVideo > summary')
+    page.click('#rememberScene')
+    page.click('#performance')
+    page.click('#recallScene')
+    assert page.evaluate('Module.requestedScale === 2')
+    assert page.input_value('#upscale') == 'webgl2'
+    assert page.is_enabled('#sharpen')
     for name, factor, flags in [("ultraHD", 3, 128), ("maximumHD", 4, 192)]:
         page.click("#" + name)
         assert page.evaluate("[Module.requestedScale, Module.videoFlags]") == [factor, flags]
         assert page.locator("#"+name).get_attribute("aria-pressed") == "true"
         assert page.locator(".presets [aria-pressed=true]").count() == 1
-        assert page.locator("#textureLod").is_hidden()
+        assert page.is_disabled('#sharpen')
     page.reload()
     page.click("#graphics")
     assert page.inner_text("#presetStatus") == "Maximum HD"

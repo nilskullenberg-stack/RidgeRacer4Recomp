@@ -10,6 +10,7 @@ static double test(int hz, int speed, int keep, int host) {
     rab_config_defaults(&cfg);
     cfg.source_rate = 44100;
     cfg.host_rate = host;
+    cfg.target_ms = 120;  // Worklet mode has its own output ring.
     cfg.phases = 1024;
     cfg.max_correction = .015;
     cfg.slew_pp_per_s = 3;

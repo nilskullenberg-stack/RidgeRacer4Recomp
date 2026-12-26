@@ -49,10 +49,14 @@
 +#endif
      SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
      SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-@@ -2091,8 +2104,28 @@
+@@ -2091,8 +2104,32 @@
  }
 
 +static double web_last_pull, web_max_pull_gap;
++static bool web_worklet;
++EM_ASYNC_JS(int, web_open_audio, (), {
++    return await Module['webAudio'].open();
++});
  static void sdl_drc_callback(void* /*user*/, Uint8* stream, int len) {
      if (!s_drc_ready) { std::memset(stream, 0, (size_t)len); return; }
      int frames = len / (int)(2 * sizeof(int16_t)); /* stereo S16 */
@@ -78,7 +82,7 @@
 +    }
      /* T3 tap in bridge mode: the exact device-rate bytes the host consumes.
       * This callback is the tap's single writer while the bridge is active. */
-@@ -2601,4 +2619,11 @@
+@@ -2601,4 +2638,11 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -90,7 +94,7 @@
 +
  static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::path& config_disc,
                                                        const char* disc_override,
-@@ -2634,4 +2659,14 @@
+@@ -2634,4 +2678,14 @@
      }
 
 +#ifdef __EMSCRIPTEN__
@@ -105,13 +109,49 @@
 +#else
      launcher_info((s_picker_game_name + " — game disc image needed").c_str(),
          "Step 2 of 2 — game disc image\n\n"
-@@ -2659,4 +2694,5 @@
+@@ -2659,4 +2713,5 @@
          }
      }
 +#endif
  }
 
-@@ -5301,5 +5337,43 @@
+@@ -3174,5 +3229,5 @@
+             host_queue_ok = 1;
+         }
+-    } else if (sdl_audio_device && !legacy && s_drc_ready) {
++    } else if (!legacy && s_drc_ready) {
+         /* Surface bridge underruns (counted on the SDL audio thread) into the
+          * event ring from this thread — the event ring is single-writer.
+@@ -3251,5 +3306,5 @@
+     if (discard_output)
+         return;
+-    if (!host_queue_ok || !sdl_audio_device)
++    if (!host_queue_ok)
+         return;
+
+@@ -3283,7 +3338,7 @@
+          * The T3 tap moves to sdl_drc_callback: what the device actually
+          * receives is the bridge's device-rate output, not this buffer. */
+-        psx_sdl_audio_lock(sdl_audio_device);
++        if (sdl_audio_device) psx_sdl_audio_lock(sdl_audio_device);
+         rab_push(&s_drc, sdl_audio_buf, frames);
+-        psx_sdl_audio_unlock(sdl_audio_device);
++        if (sdl_audio_device) psx_sdl_audio_unlock(sdl_audio_device);
+     }
+ }
+@@ -3709,8 +3764,8 @@
+                 audio_trace_pcm(AUDIO_TAP_HOST, sdl_audio_buf, tail);
+                 psx_sdl_audio_queue(sdl_audio_device, sdl_audio_buf, (uint32_t)tail * sizeof(int16_t) * 2u);
+-            } else if (sdl_audio_device && s_drc_ready) {
+-                psx_sdl_audio_lock(sdl_audio_device);
++            } else if (s_drc_ready) {
++                if (sdl_audio_device) psx_sdl_audio_lock(sdl_audio_device);
+                 rab_push(&s_drc, sdl_audio_buf, tail);
+-                psx_sdl_audio_unlock(sdl_audio_device);
++                if (sdl_audio_device) psx_sdl_audio_unlock(sdl_audio_device);
+             }
+             muted = 1;
+@@ -5301,5 +5356,45 @@
  static void netplay_hold_last_present_tick(void);
 
 +extern "C" void web_scanout15(const GpuDisplayInfo*, uint32_t*, uint32_t, uint32_t);
@@ -144,9 +184,11 @@
 +    psx_smooth_60fps_set((settings >> 2) & 1);
 +    smooth_60_reset();
 +}
-+static unsigned web_presents, web_skipped;
++#include "present-cache.h"
++static WebPresentCache web_scanout_cache;
++static unsigned web_presents, web_skipped, web_reused;
 +static double web_draw_ms;
-+static bool web_reduce_presents;
++static int web_reduce_presents;
 +struct WebDrawScope {
 +    double start = emscripten_get_now();
 +    ~WebDrawScope() { web_draw_ms += emscripten_get_now() - start; }
@@ -155,10 +197,11 @@
 +    ++web_presents;
      uint64_t now;
      uint32_t gap;
-@@ -5590,6 +5655,24 @@
+@@ -5589,4 +5684,22 @@
+     if (override >= 0) {
          apply_input_override_to_sio(override);
-         return;
-     }
++        return;
++    }
 +    // Sample both browser ports together. Buttons arrive active-low.
 +    // Bypass SDL controller auto-assignment so P2 cannot also steer P1.
 +    const int first = EM_ASM_INT({
@@ -175,27 +218,25 @@
 +            pad.lx = pad.ly = pad.rx = pad.ry = 0x80;
 +            apply_pad_slot_to_sio(s, pad);
 +        }
-+        return;
-+    }
-     int n = g_offline_pad_count;
-     if (n < 1) n = 1;
-     if (n > PSX_MAX_PLAYERS) n = PSX_MAX_PLAYERS;
-@@ -7063,4 +7128,5 @@
+         return;
+     }
+@@ -7063,4 +7176,5 @@
      }
 
 +    WebDrawScope draw_scope;
      /* ---- Display from our VRAM ---- */
      probe_reached = 1;
-@@ -7109,4 +7175,16 @@
+@@ -7109,4 +7223,17 @@
              return ep;
          }
-+        // Under sustained display pressure omit at most one out of three
-+        // software uploads. All input, simulation, pacing and SPU work runs.
++        if (s_force_present_after_load || s_disabled_frame_presented) web_scanout_cache.reset();
++        // Battery Saver skips alternating uploads. Under display pressure skip one in three
++        // otherwise. All input, simulation, pacing and SPU work runs.
 +        static unsigned skip_phase;
 +        if (web_reduce_presents && !s_force_present_after_load &&
 +            !s_disabled_frame_presented && !g_gl_active && !g_vk_active &&
 +            !di.depth24 && !psx_netplay_active()) {
-+            if (++skip_phase == 3) {
++            if (++skip_phase >= (web_reduce_presents == 2 ? 2u : 3u)) {
 +                skip_phase = 0;
 +                ++web_skipped;
 +                return ep;
@@ -203,14 +244,14 @@
 +        } else skip_phase = 0;
          s_disabled_frame_presented = false;
          s_force_present_after_load = false;
-@@ -7235,5 +7313,5 @@
+@@ -7235,5 +7362,5 @@
              active_scale = 1;
          else
 -            active_scale = (g_video_scale > 1 && !di.depth24) ? g_video_scale : 1;
 +            active_scale = (g_video_scale > 1 && !di.depth24 && !web_compare) ? g_video_scale : 1;
 
          if (wide_present) {
-@@ -7281,9 +7359,5 @@
+@@ -7281,9 +7408,5 @@
                  depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
              } else {
 -                for (uint32_t y = 0; y < h; y++) {
@@ -221,7 +262,7 @@
 +                web_scanout15(&di, sdl_pixel_buf, present_w, h);
              }
          }
-@@ -7356,4 +7430,8 @@
+@@ -7356,4 +7479,8 @@
      int src_w = (int)present_w * active_scale;
      int src_h = (int)present_h * active_scale;
 +    web_source_w = src_w;
@@ -230,9 +271,19 @@
 +    web_movie = depth24_frame;
      if (local_viewport_crop_applied && src_w >= 2)
          src_w /= 2;
-@@ -7381,4 +7459,20 @@
+@@ -7381,4 +7508,40 @@
      if (!sdl_renderer || !sdl_texture)
          return ep;
++    if (EM_ASM_INT({
++        const p = Module['presenter'];
++        if (!p) return 0;
++        if ($5 || $6) return p.fallback();
++        return p.present(HEAPU8, $0, $1, $2, $1 * 4, $3, !!$4);
++    }, sdl_pixel_buf, src_w, src_h, active_scale, pin_43, web_compare, depth24_frame)) {
++        web_scanout_cache.reset();
++        netplay_note_present();
++        return ep;
++    }
 +    // SDL's logical viewport stays 640x480 times the chosen scale. Let CSS
 +    // fit the canvas to the screen instead of stretching a 320x240 source
 +    // twice. Keep at least 640x480 and never shrink the raster or texture.
@@ -245,13 +296,23 @@
 +        const int target = std::max(640, (small ? 320 : 640) * active_scale);
 +        if (target >= width) smaller_frames = 0;
 +        if (target > width || (target < width && ++smaller_frames >= 8)) {
++            web_scanout_cache.reset();
 +            SDL_SetWindowSize(sdl_window, target, target * 3 / 4);
 +            smaller_frames = 0;
 +        }
 +    }
++    // Keep processes, input, sound and the vblank pacer running. Only reuse
++    // identical browser pixels. Never suppress a forced or network present.
++    if (web_every_frame || web_compare || psx_netplay_active() || !s_sw_hold_valid)
++        web_scanout_cache.reset();
++    else if (web_scanout_cache.reusable(sdl_pixel_buf, src_w, src_h,
++            (active_scale << 3) | (pin_43 ? 4 : 0) | (g_video_aa ? 2 : 0) | (depth24_frame ? 1 : 0))) {
++        ++web_reused;
++        return ep;
++    }
      SDL_Rect src = { 0, 0, src_w, src_h };
      SDL_UpdateTexture(sdl_texture, &src, sdl_pixel_buf,
-@@ -7418,11 +7512,10 @@
+@@ -7418,11 +7581,10 @@
       * into the pad/unwritten row. Restore AA scale mode for 15-bit frames. */
      {
 -        static int s_sw_scale_nearest = -1;
@@ -266,7 +327,7 @@
 +            web_last_nearest = want_nearest;
          }
      }
-@@ -7529,5 +7622,195 @@
+@@ -7529,5 +7691,213 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -333,7 +394,7 @@
 +        last_idle = g_idle_skip_cycles;
 +        last_interpreted = g_dirty_ram_insns_run;
 +        web_decode_ms = web_wait_ms = web_draw_ms = 0;
-+        web_presents = 0;
++        web_presents = web_reused = 0;
 +        return;
 +    }
 +    ++frames;
@@ -341,18 +402,23 @@
 +    if (elapsed < 1000.0) return;
 +    std::sort(intervals, intervals + samples);
 +    const double p95 = samples ? intervals[(samples * 95 - 1) / 100] : 0;
-+    samples = 0;
-+    // SDL2's single-threaded browser callback cannot race this snapshot.
++    const unsigned interval_count = samples; samples = 0;
++    // The bridge lives on the emulation thread for both browser backends.
 +    double fill = -1, missing = 0, dropped = 0;
 +    if (s_drc_ready && g_audio_host_rate > 0) {
 +        rab_stats st;
 +        rab_get_stats(&s_drc, &st);
 +        fill = rab_fill_ms(&s_drc);
++        if (web_worklet) fill += EM_ASM_DOUBLE({ return Module['webAudio'].queueMs(); });
 +        // The bridge increments underrun_events once per missing output frame.
 +        if (st.underrun_events >= last_missing)
 +            missing = (st.underrun_events - last_missing) * 1000.0 / g_audio_host_rate;
 +        if (st.overflow_drops >= last_dropped)
 +            dropped = (st.overflow_drops - last_dropped) * 1000.0 / s_drc.cfg.source_rate;
++        if (web_worklet) {
++            missing += EM_ASM_INT({ return Module['webAudio'].takeMissing(); }) * 1000.0 / g_audio_host_rate;
++            dropped += EM_ASM_INT({ return Module['webAudio'].takeDropped(); }) * 1000.0 / g_audio_host_rate;
++        }
 +        last_missing = st.underrun_events;
 +        last_dropped = st.overflow_drops;
 +    }
@@ -388,23 +454,24 @@
 +    EM_ASM({
 +        Module['sourceSize'] = ([$0, $1, $2, $3]);
 +        Module['movieStall'] = $4;
-+        Module['frameP95'] = $5;
++        Module['reusedFrames'] = $10;
++        Module['frameP95'] = $5; Module['frameIntervals'] = HEAPF64.slice($8 >> 3, ($8 >> 3) + $9);
 +        Module['audioRate'] = $6;
 +        Module['stretchActive'] = !!$7;
 +    }, web_source_w, web_source_h, web_active_scale, web_movie, stall, p95,
-+       s_drc_ready ? s_drc.playback_rate : 0.0, s_drc_ready && s_drc.has_tail);
++       s_drc_ready ? s_drc.playback_rate : 0.0, s_drc_ready && s_drc.has_tail, intervals, interval_count, web_reused);
 +    web_reduce_presents = EM_ASM_INT({
 +        return Module['reportFrame']($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
-+    }, web_presents * 1000.0 / elapsed, speed, fill, missing, dropped,
++    }, (web_presents + web_reused) * 1000.0 / elapsed, speed, fill, missing, dropped,
 +       web_max_pull_gap, work, draw, wait, web_skipped, interpreted, web_decode_ms / frames, g_video_scale, idle);
 +    web_skipped = 0;
 +    web_decode_ms = web_draw_ms = web_wait_ms = 0;
 +    web_max_pull_gap = 0;
-+    web_presents = frames = 0;
++    web_presents = web_reused = frames = 0;
 +    start = now;
 +}
 +static void web_present_frame(void);
-+static void sdl_vblank_present(void) {
+ static void sdl_vblank_present(void) {
 +    // Queue at a frame boundary, never re-enter Wasm during an Asyncify wait.
 +    const int request = EM_ASM_INT({ return Module['states'].take(); });
 +    if (request) {
@@ -423,6 +490,18 @@
 +               (Module['compareNative'] ? 32 : 0) | (Module['requestedScale'] << 8);
 +    });
 +    web_apply_filters(video);
++    if (web_worklet && s_drc_ready && (s_drc.primed || rab_fill_ms(&s_drc) >= s_drc.cfg.target_ms)) {
++        // Reuse SDL's rate controller, pitch and gain path. Pull on the
++        // runtime stack, never from an asynchronous postMessage handler.
++        static int16_t block[2048 * 2];
++        int blocks = EM_ASM_INT({ return Module['webAudio'].request(); });
++        while (blocks-- > 0) {
++            sdl_drc_callback(nullptr, reinterpret_cast<Uint8*>(block), sizeof(block));
++            EM_ASM({
++                Module['webAudio'].push(HEAP16.subarray($0 >>> 1, ($0 >>> 1) + 4096));
++            }, block);
++        }
++    }
 +#ifdef R4_DISC_ONLY
 +    web_movie_auto = (video & 4096) != 0;
 +    GpuDisplayInfo mode;
@@ -458,11 +537,11 @@
 +}
 +static void web_present_frame(void) {
 +#else
- static void sdl_vblank_present(void) {
++static void sdl_vblank_present(void) {
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -11327,4 +11564,13 @@
+@@ -11327,4 +11697,13 @@
                  extern int g_idle_skip_enabled;
                  const char *idle_env = std::getenv("PSX_IDLE_SKIP");
 +                // Local disc execution spends much of the movie waiting for IRQs.
@@ -476,26 +555,26 @@
 +                if (idle_mode >= 0) idle_env = idle_mode ? "1" : "0";
                  g_idle_skip_enabled = idle_env
                      ? (idle_env[0] == '1' ? 1 : 0)
-@@ -12182,4 +12422,5 @@
+@@ -12182,4 +12561,5 @@
      };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-@@ -12191,4 +12432,5 @@
+@@ -12191,4 +12571,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13256,4 +13498,6 @@
+@@ -13256,4 +13637,6 @@
       * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
       * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
 +    // Allocate the matching render targets once, after disc selection.
 +    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
      if (g_video_scale < 1) g_video_scale = 1;
      if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
-@@ -13283,5 +13527,8 @@
+@@ -13283,5 +13666,8 @@
      const int requested_scale = g_video_scale;
      g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
 -    gr_set_texture_filter(g_video_texfilter);
@@ -505,24 +584,41 @@
 +    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
      /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
       * with both off every setter below leaves the tracking caches disabled and
-@@ -13605,5 +13852,5 @@
+@@ -13605,11 +13991,14 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
 +        want.samples = 2048;
          const bool legacy = audio_legacy_mode();
          want.allow_frequency_change = legacy ? 0 : 1;
-@@ -13617,4 +13864,9 @@
+         if (!legacy)
+             want.callback = sdl_drc_callback;  /* pull model: bridge resamples + DRC */
+-        sdl_audio_device = psx_sdl_audio_open(&want, &have);
+-        if (sdl_audio_device) {
++        const int rate = legacy ? 0 : web_open_audio();
++        web_worklet = rate > 0;
++        if (web_worklet) have.freq = rate;
++        else sdl_audio_device = psx_sdl_audio_open(&want, &have);
++        if (sdl_audio_device || web_worklet) {
+             if (!legacy) {
+                 rab_config cfg; rab_config_defaults(&cfg);
+@@ -13617,9 +14006,14 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
-+                // Recover from short production stalls before the queue empties.
-+                // Finer fractional timing at the same 32 taps per output sample.
++                // The worklet has a second, independently sized output ring.
++                if (web_worklet) cfg.target_ms = 120.0;
 +                cfg.phases = 1024;
 +                cfg.max_correction = 0.015;
 +                cfg.slew_pp_per_s = 3.0;
                  if (rab_init(&s_drc, &cfg) == 0) s_drc_ready = true;
              }
-@@ -13634,5 +13886,7 @@
+             g_audio_host_rate = have.freq;
+             audio_trace_set_tap_rate(AUDIO_TAP_HOST, (uint32_t)have.freq);
+-            (void)psx_sdl_audio_resume(sdl_audio_device);
++            if (sdl_audio_device) (void)psx_sdl_audio_resume(sdl_audio_device);
+         }
+     }
+@@ -13634,5 +14028,7 @@
  #endif
 
 -    Uint32 win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
@@ -531,7 +627,7 @@
 +    Uint32 win_flags = SDL_WINDOW_SHOWN;
      if (g_video_renderer == 1) {
          configure_core_gl_context_attributes();
-@@ -13650,6 +13904,9 @@
+@@ -13650,6 +14046,9 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
 -    int game_w = g_video_win_w, game_h = 0;
@@ -543,7 +639,7 @@
 +    int game_w = g_video_win_w, game_h = 480 * g_video_scale;
      sdl_window = SDL_CreateWindow(
          window_title.c_str(),
-@@ -14077,4 +14334,11 @@
+@@ -14077,4 +14476,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
@@ -557,33 +653,40 @@
          psx_rewind_set_depth((uint32_t)g_rewind_depth);
 --- a/src/interrupts.c
 +++ b/src/interrupts.c
-@@ -622,4 +622,11 @@
-  * rewind or load#N can hit the 16K poll edge at a different guest point. */
+@@ -623,4 +623,11 @@
  static uint32_t s_fast_maintenance = 0;
-+
+
 +/* Idle skipping can span many frames between maintenance polls. Check
 + * queued browser requests sooner, at the same safe interrupt boundaries. */
 +extern int savestate_pending(void);
 +static inline int web_maintenance_due(uint64_t count) {
 +    return !(count & 0x3FFFu) || (!(count & 63u) && savestate_pending());
 +}
-
- uint32_t psx_last_irq_check_pc(void) { return s_last_interrupt_check_pc; }
-@@ -1054,4 +1054,26 @@
- static uint64_t s_irq_path_fast_none;
- static uint64_t s_irq_path_eval;
 +
+ uint32_t psx_last_irq_check_pc(void) { return s_last_interrupt_check_pc; }
+ uint32_t psx_compiled_irq_resume_pc(void) { return s_compiled_interrupt_resume_pc; }
+@@ -1055,4 +1062,34 @@
+ static uint64_t s_irq_path_eval;
+
 +// Retire an ordinary RAM branch without entering the suspendable IRQ path.
-+// Leave cycle publication, pending interrupts, repeated polls and every
-+// possible host maintenance boundary to the original handler.
++// Publish a deferred batch here only if a device deadline cannot be
++// reached. Leave pending interrupts, idle repeats and maintenance to
++// the original handler.
 +int web_try_quiet_edge(CPUState *cpu, uint32_t pc) {
 +    extern int g_ls_suppress_record;
 +    extern int web_idle_new_candidate(uint32_t);
-+    if (!pc || g_psx_cyc_batch || g_psx_cyc_local_acc || in_exception ||
++    if (!pc || g_psx_cyc_local_acc || in_exception ||
 +        s_defer_switch_pending || (i_stat & i_mask) ||
 +        (cpu->cop0[COP0_CAUSE] & cpu->cop0[COP0_SR] & 0x0300u) ||
-+        (s_fast_maintenance & 63u) == 63u || g_ls_suppress_record ||
++        web_maintenance_due(s_fast_maintenance + 1) || g_ls_suppress_record ||
 +        g_idle_skip_enabled < 0) return 0;
++    if (g_psx_cyc_batch) {
++        if (g_ls_replay_active || g_event_step_conservative || psx_in_device_service ||
++            psx_next_service_cycle <= psx_cycle_count ||
++            g_psx_cyc_batch >= psx_next_service_cycle - psx_cycle_count) return 0;
++        psx_cycle_count += g_psx_cyc_batch;
++        g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
++    }
 +    if (g_idle_skip_enabled) {
 +        if (!web_idle_new_candidate(pc)) return 0;
 +        s_last_interrupt_check_pc = pc;
@@ -594,9 +697,10 @@
 +    ++s_fast_maintenance;
 +    return 1;
 +}
-
++
  void psx_interrupt_check_path_diag(uint64_t *entry, uint64_t *fast_sr,
-@@ -1090,9 +1097,18 @@
+                                    uint64_t *fast_none, uint64_t *mid,
+@@ -1090,9 +1127,18 @@
  }
 
 +/* Keep the large setjmp frame and its Emscripten exception handling off the
@@ -615,28 +719,28 @@
 +#endif
      /* Publish this edge's resume PC BEFORE deferred present flush. The MotK
       * CDA0 gate reads s_last_interrupt_check_pc; leaving it at the previous
-@@ -1155,5 +1171,5 @@
+@@ -1155,5 +1201,5 @@
       * across peers. Edge PC + I_STAT are guest-deterministic; the wait
       * ping-pong reaches B a few instructions later, so no starvation. */
 -    if (!in_exception && psx_netplay_active()) {
 +    if (!in_exception && np_active) {
          const uint32_t wait_a = 0x8006CD54u;
          const uint32_t wait2_a = 0x800768C8u;
-@@ -1177,5 +1193,5 @@
+@@ -1177,5 +1223,5 @@
          if (!(sr & 0x01u) || !(sr & (1u << 10))) {
              s_irq_path_fast_sr++;
 -            if ((++s_fast_maintenance & 0x3FFFu) == 0) {
 +            if (web_maintenance_due(++s_fast_maintenance)) {
                  extern void savestate_poll(CPUState* cpu, uint32_t resume_pc);
                  extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
-@@ -1231,5 +1247,5 @@
+@@ -1231,5 +1277,5 @@
          if ((i_stat & i_mask) == 0 && sw_pending == 0) {
              s_irq_path_fast_none++;
 -            if ((++s_fast_maintenance & 0x3FFFu) == 0) {
 +            if (web_maintenance_due(++s_fast_maintenance)) {
                  extern void savestate_poll(CPUState* cpu, uint32_t resume_pc);
                  extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
-@@ -1249,4 +1265,9 @@
+@@ -1249,4 +1295,9 @@
          PSX_CHECK_INTERRUPTS_RETURN();
 
 +    web_check_irq_slow(cpu, sw_pending, np_present_after_irq);
@@ -646,7 +750,7 @@
 +    extern int g_ls_suppress_record;
      /* Mid path: unmasked IRQ already pending, ordinary compiled edge.
       * MotK VLC / FMV spend most BB edges here (sticky CD/VBlank bits).
-@@ -1260,5 +1281,5 @@
+@@ -1260,5 +1311,5 @@
          g_ls_suppress_record++;
          total_checks++;
 -        if ((total_checks & 0x3FFFu) == 0) {
@@ -655,7 +759,8 @@
              extern void psx_netplay_poll_snap(CPUState* cpu, uint32_t resume_pc);
 --- a/src/memory.c
 +++ b/src/memory.c
-@@ -629,5 +629,12 @@
+@@ -628,7 +628,14 @@
+  * psx_dispatch_game_compiled gates) — no emitter/dispatch change needed. */
  static int dirty_ram_force_interp(void) {
 +#ifdef R4_DISC_ONLY
 +    /* The boot handoff clears the dirty bitmap. With no compiled game
@@ -668,6 +773,7 @@
      return s;
 +#endif
  }
+
 @@ -963,4 +970,11 @@
  extern void debug_server_trace_entryint_write(uint32_t phys, uint32_t old_val,
                                                uint32_t new_val, uint8_t width);
@@ -680,7 +786,9 @@
 +#endif
  extern CPUState *debug_cpu_ptr;
  extern uint32_t g_debug_last_store_pc;
-@@ -1585,2 +1599,27 @@
+@@ -1583,4 +1597,44 @@
+ }
+
 +#if defined(R4_DISC_ONLY) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM)
 +// An ordinary store to unobserved application RAM has no device side
 +// effects. Reject anything that needs the general write barrier before
@@ -697,18 +805,33 @@
 +              >> (pg & 31u)) & 1u);
 +}
 +
-+void web_plain_store(uint32_t addr, uint32_t val) {
++void web_plain_store(uint32_t addr, uint32_t val, unsigned width) {
 +    uint32_t phys = psx_phys_addr(addr);
 +    ++g_guest_store_count;
-+    parity_trace_note_write(phys, 4, effective_store_pc());
-+    card_data_writes_check(phys, val, 4);
-+    memcpy(ram + phys, &val, 4);
++    if (width == 1) val = (uint8_t)val;
++    if (width == 2) val = (uint16_t)val;
++    parity_trace_note_write(phys, width, effective_store_pc());
++    card_data_writes_check(phys, val, width);
++    if (width == 1) ram[phys] = (uint8_t)val;
++    else if (width == 2) memcpy(ram + phys, &val, 2);
++    else memcpy(ram + phys, &val, 4);
++}
++
++int web_plain_byte_allowed(void) {
++    // Byte accesses use the instrumentable memory.c path. Preserve its
++    // optional extra timing, read watches and DMA-specific handling.
++    static int poll_proof = -1;
++    if (poll_proof < 0) {
++        const char *e = getenv("PSX_POLL_PROOF");
++        poll_proof = e && atoi(e) > 0;
++    }
++    return !g_ram_read_watch_active && g_dma_exec_depth <= 0 && !poll_proof;
 +}
 +#endif
 +
  static void psx_write_word_raw(uint32_t addr, uint32_t val);
  void psx_write_word(uint32_t addr, uint32_t val) {
-@@ -1619,6 +1633,6 @@
+@@ -1619,6 +1673,6 @@
       * BIOS card write routine, so stale mirror bytes at 0 corrupt the sector 63
       * management write and leave the load menu stuck checking the card. */
 -    if (fntrace_is_game_started() &&
@@ -717,7 +840,7 @@
 +        fntrace_is_game_started()) return;
 
      /* BIOS helpers use RAM address zero as a tiny delay-loop scratch between
-@@ -1626,5 +1640,5 @@
+@@ -1626,5 +1680,5 @@
       * hardware / Beetle preserve Tomba 2's sector-63 card-management payload
       * when it passes buffer=0 to _card_write. */
 -    if (fntrace_is_game_started() && phys == 0u) {
@@ -726,11 +849,15 @@
          case 0xBFC04E90u:
 --- a/src/gpu.c
 +++ b/src/gpu.c
-@@ -3149,4 +3149,30 @@
-     gpu_display_pixel_rgb(di, x, y, &r, &g, &b);
-     return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
-+}
-+
+@@ -41,4 +41,5 @@
+ /* ---- VRAM ---- */
+ static uint16_t vram[1024 * 512];
++extern void web_detail_write(int x, int y, int w, int h);
+
+ /* ---- GP0 state machine ---- */
+@@ -3151,4 +3152,30 @@
+ }
+
 +/* Plain 15-bit scanout. Split at VRAM wraps so the common inner loop
 + * reads contiguous words and the Wasm compiler can vectorize it. */
 +void web_scanout15(const GpuDisplayInfo *di, uint32_t *out, uint32_t width, uint32_t height) {
@@ -755,16 +882,31 @@
 +            left -= n;
 +        }
 +    }
++}
++
+ /* Batch depth24 (FMV) scanline → ARGB. Same semantics as calling
+  * gpu_display_pixel_argb(di, x, y) for x in [0, count) (byte-identical
+@@ -3433,4 +3460,5 @@
+     if (check_mask_bit && (vram[idx] & 0x8000u)) return;
+     vram[idx] = color | (set_mask_bit ? 0x8000u : 0u);
++    web_detail_write(vx, vy, 1, 1);
+     gpu_vram_dirty_mark_row(vy);
  }
+@@ -4474,4 +4502,6 @@
+     uint32_t num_pixels = (uint32_t)vram_write_w * (uint32_t)vram_write_h;
+     vram_write_remaining = (num_pixels + 1) / 2;
++    /* Interrupted DMA can modify VRAM even without a final mirror transfer. */
++    web_detail_write(vram_write_x, vram_write_y, vram_write_w, vram_write_h);
 
-@@ -5079,5 +5105,5 @@
+     if (vram_write_remaining > 0)
+@@ -5079,5 +5109,5 @@
      uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
      gp0_opcode_count[opcode]++;
 -    gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
 +    /* Web has no GP0 debug server. Avoid the 104 MiB recorder and stack walks. */
      extern void ws_bg_phase_note(uint32_t op);
      ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
-@@ -5468,9 +5494,5 @@
+@@ -5468,9 +5498,5 @@
          gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
          gp0_draw_count++;
 -        /* Record polyline header (variable-length body not captured;
@@ -776,7 +918,21 @@
      }
 --- a/src/gpu_sw_renderer.c
 +++ b/src/gpu_sw_renderer.c
-@@ -281,22 +281,39 @@
+@@ -257,4 +257,6 @@
+ /* ------------------------------------------------------------------ */
+
++#include "detail.h"
++
+ /* Write an opaque (untextured) pixel with semi-transparency if enabled */
+ static inline void put_opaque(const RTarget *t, int x, int y, uint16_t color) {
+@@ -277,26 +279,48 @@
+     t->buf[idx] = color;
+     /* Canonical VRAM only (hi-res / wide mirrors are present-side). */
+-    if (t->buf == g_vram)
++    if (t->buf == g_vram) {
++        web_touch(x, y);
+         gpu_vram_dirty_mark_row((uint32_t)y);
++    }
  }
 
 -/* Write a textured pixel — semi-trans only if texel bit 15 is set */
@@ -820,7 +976,10 @@
 +        for (int x = start; x < end; ++x)
 +            line[x] = blend_pixels(line[x], color, g_semi_trans_mode) | mask;
 +    }
-+    if (t->buf == g_vram) gpu_vram_dirty_mark_row((uint32_t)y);
++    if (t->buf == g_vram) {
++        web_detail_write(start, y, end-start, 1);
++        gpu_vram_dirty_mark_row((uint32_t)y);
++    }
 +}
 
 +static inline uint16_t web_modulate(uint16_t texel, int mod_r, int mod_g,
@@ -831,7 +990,7 @@
 +    if (!raw_texture && (mod_r != 16 || mod_g != 16 || mod_b != 16)) {
          int tr = (texel >>  0) & 0x1F;
          int tg = (texel >>  5) & 0x1F;
-@@ -311,4 +328,23 @@
+@@ -311,4 +335,23 @@
          color = texel & 0x7FFF;
      }
 +    return color;
@@ -855,15 +1014,24 @@
 +    uint16_t color = web_modulate(texel, mod_r, mod_g, mod_b, raw_texture);
 
      /* Semi-transparency: for textured primitives, only blend if texel has bit 15 */
-@@ -369,4 +405,7 @@
+@@ -321,6 +364,8 @@
+
+     t->buf[idx] = color;
+-    if (t->buf == g_vram)
++    if (t->buf == g_vram) {
++        web_touch(x, y);
+         gpu_vram_dirty_mark_row((uint32_t)y);
++    }
  }
 
-+#include "detail.h"
+@@ -369,4 +414,6 @@
+ }
+
 +#include "hires.h"
 +
  /* Per-prim uv sampling bounds (inclusive), Beetle-PSX model: bilinear
   * neighbours clamp to the prim's own texture rect so they never blend in
-@@ -414,5 +453,6 @@
+@@ -414,5 +461,6 @@
      uint16_t c11 = bl_fetch(iu + su, iv + sv, texpage, clut_x, clut_y);
 
 -    int w00 = (c00 ? 1 : 0) * (256 - fx) * (256 - fy);
@@ -871,7 +1039,7 @@
 +    int w00 = (256 - fx) * (256 - fy);
      int w10 = (c10 ? 1 : 0) * fx * (256 - fy);
      int w01 = (c01 ? 1 : 0) * (256 - fx) * fy;
-@@ -420,4 +460,17 @@
+@@ -420,4 +468,17 @@
      int opac = w00 + w10 + w01 + w11;
 
 +    /* Fully covered neighbourhoods need no opacity renormalisation.
@@ -889,7 +1057,13 @@
 +    }
      int r = ((c00 & 0x1F) * w00 + (c10 & 0x1F) * w10
             + (c01 & 0x1F) * w01 + (c11 & 0x1F) * w11) / opac;
-@@ -479,28 +532,25 @@
+@@ -458,4 +519,5 @@
+ void sw_renderer_init(uint16_t *vram) {
+     g_vram = vram;
++    web_changed = UINT32_MAX;
+     g_clip_x1 = 0;
+     g_clip_y1 = 0;
+@@ -479,28 +541,25 @@
  /* ------------------------------------------------------------------ */
 
 +static void hr_rebuild_from_vram(void);
@@ -933,7 +1107,7 @@
 +    if (g_hr) hr_rebuild_from_vram();
  }
 
-@@ -618,7 +668,9 @@
+@@ -618,7 +677,9 @@
          int py = (y0 + row) % g_hr_h;
          uint16_t *dst = g_hr + (size_t)py * g_hr_w;
 -        for (int col = 0; col < W; col++) {
@@ -946,9 +1120,21 @@
 +            left -= count;
          }
      }
-@@ -652,4 +704,20 @@
+@@ -638,4 +699,5 @@
+         }
+     }
++    web_detail_write(x0, y0, w, h);
+     gpu_vram_dirty_mark_rect(x0, y0, w, h);
+
+@@ -649,9 +711,27 @@
+ void sw_copy_rect(int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
+     uint16_t row_buf[VRAM_WIDTH];
++    web_detail_write(dst_x, dst_y, w, h);
+
      /* Hi-res scratch: one native row's worth of source super-rows. */
      int s = g_scale;
+-    uint16_t *hr_rows = NULL;
+-    if (g_hr) hr_rows = (uint16_t *)malloc((size_t)w * s * s * sizeof(uint16_t));
 +    /* Horizontal overlap needs memmove. Keep vertical overlap in the
 +     * original top-to-bottom order, including Y wrap. */
 +    if (g_hr && !g_mask_check_bit && !g_mask_set_bit && w > 0 &&
@@ -965,9 +1151,25 @@
 +        }
 +        return;
 +    }
-     uint16_t *hr_rows = NULL;
-     if (g_hr) hr_rows = (uint16_t *)malloc((size_t)w * s * s * sizeof(uint16_t));
-@@ -725,9 +793,11 @@
++    /* Like the native row buffer, this holds one maximum GP0 row. */
++    static uint16_t scratch[VRAM_WIDTH * SW_MAX_INTERNAL_SCALE * SW_MAX_INTERNAL_SCALE];
++    uint16_t *hr_rows = g_hr ? scratch : NULL;
+
+     for (int row = 0; row < h; row++) {
+@@ -706,6 +786,4 @@
+         gpu_vram_dirty_mark_row((uint32_t)dy);
+     }
+-
+-    if (hr_rows) free(hr_rows);
+ }
+
+@@ -717,4 +795,5 @@
+                                  int x0, int y0, int x1, int y1,
+                                  int x2, int y2, uint16_t color) {
++    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
+     /* Sort vertices by Y coordinate */
+     if (y0 > y1) { int tt; tt=x0; x0=x1; x1=tt; tt=y0; y0=y1; y1=tt; }
+@@ -725,9 +804,11 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -982,7 +1184,7 @@
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          if (xa > xb) { int tt = xa; xa = xb; xb = tt; }
-@@ -736,7 +806,5 @@
+@@ -736,7 +817,5 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 -        for (int x = sx; x < ex; x++) {
@@ -991,7 +1193,13 @@
 +        web_flat_span(t, y, sx, ex, color);
      }
  }
-@@ -796,6 +864,8 @@
+@@ -774,4 +853,5 @@
+                                     int x1, int y1, uint16_t c1,
+                                     int x2, int y2, uint16_t c2) {
++    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
+     /* Extract 5-bit color components for each vertex */
+     int r0 = (c0 >>  0) & 0x1F, g0 = (c0 >>  5) & 0x1F, b0 = (c0 >> 10) & 0x1F;
+@@ -796,6 +876,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1002,14 +1210,14 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -812,5 +882,5 @@
+@@ -812,5 +894,5 @@
          /* Interpolate X along edges */
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          /* Interpolate colors along edges (in 5-bit space) */
-@@ -842,4 +912,11 @@
+@@ -842,4 +924,11 @@
          int span = xb - xa;
 
 +#ifdef __wasm_simd128__
@@ -1021,14 +1229,16 @@
 +#endif
          for (int x = sx; x < ex; x++) {
              /* Interpolate color across the scanline */
-@@ -899,4 +976,6 @@
+@@ -899,4 +988,8 @@
                                       int perspective,
                                       float q0, float q1, float q2) {
++    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
++    int mip;
 +    const uint16_t *hd = web_detail(t, texpage, clut_x, clut_y,
-+        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2);
++        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2, &mip);
      /* Sort by Y, keeping UV in sync */
      if (y0 > y1) {
-@@ -922,6 +1001,8 @@
+@@ -922,6 +1015,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1039,43 +1249,45 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -937,5 +1018,5 @@
+@@ -937,5 +1032,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -976,4 +1057,13 @@
+@@ -976,4 +1071,13 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
-+        if (t->buf == g_hr && !g_mask_check_bit && !g_semi_trans_enabled &&
-+            !perspective && !g_texture_filter &&
++        if (!g_texture_filter && web_span_safe(t, y, sx, ex, texpage, clut_y) &&
 +            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
-+            sx = web_texture_span(hd, t->buf + y*t->w, sx, ex, xa, span,
++            sx = web_texture_span(hd, mip, t->buf + y*t->w, sx, ex, xa, span,
 +                                  ua, va, ub, vb, texpage, clut_x, clut_y, g_raw_texture,
-+                                  g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b);
++                                  g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b,
++                                  perspective, qa, qb, uqa, uqb, vqa, vqb);
 +        }
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -994,5 +1084,6 @@
+@@ -994,5 +1098,6 @@
                  put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
              } else {
 -                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
-+                uint16_t texel = hd ? hd[(((int)(fv*2)&511)<<9) | ((int)(fu*2)&511)]
++                uint16_t texel = hd ? hd[web_hd_offset(fu, fv, mip)]
 +                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
                                               texpage, clut_x, clut_y);
                  put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
-@@ -1063,4 +1154,6 @@
+@@ -1063,4 +1168,8 @@
                                              int perspective,
                                              float q0, float q1, float q2) {
++    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
++    int mip;
 +    const uint16_t *hd = web_detail(t, texpage, clut_x, clut_y,
-+        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2);
++        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2, &mip);
      /* Sort by Y, keeping UV and color modulation in sync */
      if (y0 > y1) {
-@@ -1089,6 +1182,8 @@
+@@ -1089,6 +1198,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1086,36 +1298,36 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -1104,5 +1199,5 @@
+@@ -1104,5 +1215,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -1155,4 +1250,13 @@
+@@ -1155,4 +1266,13 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
-+        if (t->buf == g_hr && !g_mask_check_bit && !g_semi_trans_enabled &&
-+            !perspective && !g_texture_filter &&
++        if (!g_texture_filter && web_span_safe(t, y, sx, ex, texpage, clut_y) &&
 +            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
-+            sx = web_texture_span(hd, t->buf + y*t->w, sx, ex, xa, span,
++            sx = web_texture_span(hd, mip, t->buf + y*t->w, sx, ex, xa, span,
 +                                  ua, va, ub, vb, texpage, clut_x, clut_y, raw_texture,
-+                                  ra, ga, ba, rb, gb, bb);
++                                  ra, ga, ba, rb, gb, bb,
++                                  perspective, qa, qb, uqa, uqb, vqa, vqb);
 +        }
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -1179,5 +1283,6 @@
+@@ -1179,5 +1299,6 @@
                  put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
              } else {
 -                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
-+                uint16_t texel = hd ? hd[(((int)(fv*2)&511)<<9) | ((int)(fu*2)&511)]
++                uint16_t texel = hd ? hd[web_hd_offset(fu, fv, mip)]
 +                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
                                               texpage, clut_x, clut_y);
                  put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
-@@ -1254,7 +1359,5 @@
+@@ -1254,7 +1375,5 @@
          int ex = min_i(x + w - 1, t->cx2);
 
 -        for (int px = sx; px <= ex; px++) {
@@ -1124,7 +1336,7 @@
 +        web_flat_span(t, py, sx, ex + 1, color);
      }
  }
-@@ -1304,4 +1407,49 @@
+@@ -1304,4 +1423,52 @@
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage) {
 +    /* Native and mirror are distinct. A nearest sprite therefore has one
@@ -1168,13 +1380,16 @@
 +                line[px] = (texel & 0x7fff) | mask;
 +                written = 1;
 +            }
-+            if (written && t->buf == g_vram) gpu_vram_dirty_mark_row((uint32_t)py);
++            if (written && t->buf == g_vram) {
++                web_detail_write(left,py,right-left,1);
++                gpu_vram_dirty_mark_row((uint32_t)py);
++            }
 +        }
 +        return;
 +    }
      int s = t->s;
      for (int row = 0; row < h; row++) {
-@@ -1396,4 +1544,8 @@
+@@ -1396,4 +1563,8 @@
      int du = u1 - u0;
      int dv = v1 - v0;
 +    if (t->buf == g_hr && t->s > 1 && !g_texture_filter) {
@@ -1183,7 +1398,53 @@
 +    }
 
      for (int row = 0; row < h; row++) {
-@@ -1614,7 +1766,28 @@
+@@ -1542,4 +1713,5 @@
+     y &= (VRAM_HEIGHT - 1);
+     g_vram[y * VRAM_WIDTH + x] = pixel;
++    web_touch(x,y);
+     gpu_vram_dirty_mark_row((uint32_t)y);
+
+@@ -1569,21 +1741,6 @@
+     const int s = g_scale;
+     if (s <= 1) return;
+-    uint16_t *row = (uint16_t *)malloc((size_t)g_hr_w * sizeof(uint16_t));
+-    if (!row) {
+-        /* Fall back to slow per-pixel replication if OOM (should not happen). */
+-        for (int py = 0; py < VRAM_HEIGHT; py++) {
+-            for (int px = 0; px < VRAM_WIDTH; px++) {
+-                uint16_t pixel = g_vram[py * VRAM_WIDTH + px];
+-                int bx = px * s, by = py * s;
+-                for (int dy = 0; dy < s; dy++) {
+-                    uint16_t *dst = g_hr + (size_t)(by + dy) * (size_t)g_hr_w;
+-                    for (int dx = 0; dx < s; dx++)
+-                        dst[bx + dx] = pixel;
+-                }
+-            }
+-        }
+-        return;
+-    }
+     for (int y = 0; y < VRAM_HEIGHT; y++) {
++        uint16_t *row = g_hr + (size_t)y * s * g_hr_w;
+         const uint16_t *src = g_vram + (size_t)y * VRAM_WIDTH;
+         for (int x = 0; x < VRAM_WIDTH; x++) {
+@@ -1593,14 +1750,14 @@
+                 d[dx] = p;
+         }
+-        for (int dy = 0; dy < s; dy++) {
++        for (int dy = 1; dy < s; dy++) {
+             memcpy(g_hr + ((size_t)(y * s + dy) * (size_t)g_hr_w),
+                    row, (size_t)g_hr_w * sizeof(uint16_t));
+         }
+     }
+-    free(row);
+ }
+
+ void sw_vram_transfer_in(int x, int y, int w, int h, const uint16_t *data) {
+     if (!data || !g_vram || w <= 0 || h <= 0) return;
++    web_detail_write(x,y,w,h);
+
+     /* Full-VRAM replace (savestate / boot_state): memcpy + one HR rebuild.
+@@ -1614,7 +1771,28 @@
      }
 
 -    /* Contiguous non-wrapping rect, no HR: memcpy each row. */
@@ -1213,7 +1474,7 @@
 +    }
      if (!g_hr && x + w <= VRAM_WIDTH && y + h <= VRAM_HEIGHT) {
          for (int row = 0; row < h; row++) {
-@@ -1639,7 +1812,7 @@
+@@ -1639,7 +1817,7 @@
                  int bx = px * s, by = py * s;
                  for (int dy = 0; dy < s; dy++) {
 -                    uint16_t *dst = g_hr + (size_t)((by + dy) % g_hr_h) * g_hr_w;
@@ -1223,7 +1484,7 @@
 +                        dst[bx + dx] = pixel;
                  }
              }
-@@ -1729,9 +1902,21 @@
+@@ -1729,9 +1907,21 @@
          uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
 
 -        for (int col = 0; col < out_w; col++) {
@@ -1267,7 +1528,8 @@
 
 --- a/src/dirty_ram_interp.c
 +++ b/src/dirty_ram_interp.c
-@@ -257,3 +257,7 @@
+@@ -256,4 +256,8 @@
+  * cache-unfriendly open-addressed lookup on every guest instruction. */
  static inline void exec_pc_table_record(uint32_t pc) {
 +#if defined(R4_DISC_ONLY) && defined(PSX_NO_DEBUG_TOOLS)
 +    // No offline overlay capture in the browser disc player.
@@ -1275,7 +1537,7 @@
 +#endif
      uint32_t phys = pc & 0x1FFFFFFFu;
      if (phys < 2u * 1024u * 1024u && (phys & 3u) == 0u) {
-@@ -874,4 +874,9 @@
+@@ -874,4 +878,9 @@
      s_last_dirty_irq_pump_insns = g_dirty_ram_insns_run;
      if (!psx_interrupts_checked_at_current_cycle(committed_pc)) {
 +#if defined(R4_DISC_ONLY) && !defined(PSX_COSIM) && !defined(PSX_HAS_RECOMP_NET)
@@ -1285,7 +1547,7 @@
 +#endif
          g_dirty_safe_resume_pc = committed_pc;
          g_cosim_dirty_pump_site = site;
-@@ -1380,4 +1380,54 @@
+@@ -1380,4 +1389,57 @@
  static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                              uint32_t *next_pc_out);
 +
@@ -1301,11 +1563,14 @@
 +    // when a deadline falls inside the additional cycles.
 +    if (web_movie_stall && !g_ls_replay_active && !g_precise_mode)
 +        psx_advance_cycles(web_movie_stall);
-+    const unsigned count = web_run_linear(cpu, pc, insn, stop, web_movie_stall ? 1 : budget);
++    int transferred = 0;
++    const unsigned count = web_run_block(cpu, pc, insn, stop,
++        web_movie_stall ? 1 : budget, extra && !web_movie_stall ? &transferred : NULL);
 +    if (count) {
 +        if (extra) *extra = count - 1;
++        if (transferred) ++g_dirty_ram_insns_run;  // retired delay slot
 +        *next_pc_out = pc + 4 * count;
-+        return 0;
++        return transferred;
 +    }
 +    // Route only aligned guest RAM through the same timed load and
 +    // write barrier as the decoder. Leave BIOS delay slots, MMIO,
@@ -1322,7 +1587,7 @@
 +            *next_pc_out = pc + 4;
 +            psx_icache_fetch_interp(cpu, pc);
 +            if (op == 0x23) {
-+                if (web_try_load(cpu, addr, rs, rt)) return 0;
++                if (web_try_load(cpu, addr, rs, rt, op)) return 0;
 +                cpu->gpr[rt] = psx_cyc_load_word(cpu, addr, rt, 1u << rs);
 +                cpu->gpr[0] = 0;
 +            } else {
@@ -1340,14 +1605,14 @@
 +#endif
  static int exec_one(CPUState *cpu, uint32_t pc, uint32_t *next_pc_out) {
      return exec_one_fetched(cpu, pc, fetch_word(pc & 0x1FFFFFFFu), next_pc_out);
-@@ -1405,5 +1418,5 @@
+@@ -1405,5 +1467,5 @@
      }
      uint32_t dummy_next = 0;
 -    (void)exec_one_fetched(cpu, pc, insn, &dummy_next);
 +    (void)web_step(cpu, pc, insn, &dummy_next, 0, 1, NULL);
      g_dirty_ram_insns_run++;
      /* CYCLE MODEL: the delay-slot instruction is a real retired R3000A instruction
-@@ -1496,4 +1509,18 @@
+@@ -1496,4 +1558,18 @@
  }
 
 +/* Hot overlay loops repeatedly decode the same register dependencies.
@@ -1366,14 +1631,14 @@
 +
  static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
                                    uint32_t *next_pc_out) {
-@@ -1523,5 +1550,5 @@
+@@ -1523,5 +1599,5 @@
       * old flat per-instruction psx_advance_cycles(psx_instr_base_cycles). */
      if (!(opc >= 0x20u && opc <= 0x26u))
 -        interp_cyc_step(cpu, psx_cyc_dep_res_mask(insn));
 +        interp_cyc_step(cpu, web_dep_mask(pc, insn));
  #endif
 
-@@ -2879,5 +2906,9 @@
+@@ -2879,5 +2955,9 @@
 
      /* Per-PC entry counter (visible via dirty_ram_stats). */
 +#ifdef PSX_NO_DEBUG_TOOLS
@@ -1383,57 +1648,21 @@
 +#endif
      if (pc_entry) pc_entry->hits++;
      {
-@@ -3005,5 +3036,52 @@
+@@ -3005,5 +3085,17 @@
  #endif
          cosim_exec_one_begin();
--        int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
 +#if defined(R4_DISC_ONLY) && defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !STARVATION_RING_ENABLED
-+        // BEQ/BNE and the canonical JR $ra. Snapshot the destination
-+        // before the delay slot, then keep the normal interrupt pump.
-+        int transferred;
-+        const int returning = insn == 0x03e00008u;
-+        if (((op_field(insn) & ~1u) == 4 || returning) && !s_ld_pend_armed &&
-+            (pc & 0x1fffffffu) >= DIRTY_RAM_KERNEL_WINDOW_END &&
-+            (pc & 0x1fffffffu) < 0x00800000u && !pgxp_enabled() &&
-+            !g_ls_replay_active && !g_precise_mode) {
-+            if (web_movie_stall) psx_advance_cycles(web_movie_stall);
-+            psx_icache_fetch_interp(cpu, pc);
-+            // JR $ra depends on register 31 only (rt and rd are zero).
-+            unsigned rs = rs_field(insn), rt = rt_field(insn);
-+            if (!g_event_step_conservative && psx_cycle_count + 1 < psx_next_service_cycle &&
-+                web_try_charge(cpu)) {
-+                if (rs) cpu->read_absorb[rs] = 0;
-+                if (rt) cpu->read_absorb[rt] = 0;
-+                psx_cyc_lds(cpu);
-+            } else interp_cyc_step(cpu, web_dep_mask(pc, insn));
-+            uint32_t dest = cpu->gpr[31];
-+            if (!returning) {
-+                int taken = (cpu->gpr[rs] == cpu->gpr[rt]) ^ (op_field(insn) & 1u);
-+                dest = taken ? pc + 4u + ((uint32_t)simm16_field(insn) << 2) : pc + 8u;
-+            }
-+            if (returning && (dest & 3u)) {
-+                transferred = interp_exception(cpu, 4, dest, pc);
-+            } else {
-+                // Only a non-transferring ALU instruction can succeed here.
-+                if (!web_movie_stall && web_alu_slot(cpu, pc + 4, fetch_word((pc + 4) & 0x1fffffffu)))
-+                    ++g_dirty_ram_insns_run;
-+                else exec_delay_slot(cpu, pc + 4);
-+                cpu->pc = dest;
-+                transferred = 1;
-+            }
-+        } else {
-+            unsigned extra = 0, budget = 1;
++        unsigned extra = 0, budget = 1;
 +#ifndef PSX_HAS_GAME_DISPATCH
-+            if (current_page_dirty && !(pc & 3u))
-+                budget = MAX_INSNS_PER_DISPATCH - i;
++        if (current_page_dirty && !(pc & 3u))
++            budget = MAX_INSNS_PER_DISPATCH - i;
 +#endif
-+            transferred = web_step(cpu, pc, insn, &next_pc, stop_addr, budget, &extra);
-+            i += extra;
-+            insns_executed += extra;
-+            g_dirty_ram_insns_run += extra;
-+        }
++        int transferred = web_step(cpu, pc, insn, &next_pc, stop_addr, budget, &extra);
++        i += extra;
++        insns_executed += extra;
++        g_dirty_ram_insns_run += extra;
 +#else
-+        int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
+         int transferred = exec_one_fetched(cpu, pc, insn, &next_pc);
 +#endif
  #ifndef PSX_NO_DEBUG_TOOLS
          /* Armed iff the window is NON-EMPTY, same as the callret ring: a `lo`
@@ -1738,7 +1967,14 @@
  }
 --- a/src/psx_cycles.c
 +++ b/src/psx_cycles.c
-@@ -446,4 +446,21 @@
+@@ -414,6 +414,4 @@
+ static uint32_t s_idle_gpr[32];
+ static uint32_t s_idle_hi = 0, s_idle_lo = 0;
+-static int      s_idle_progress_reg = -2; /* -2 unknown, -1 stable, 1..31 countdown */
+-static int32_t  s_idle_progress_delta = 0;
+ static uint64_t s_idle_last_cycle = 0;
+ static uint64_t s_idle_last_stores = 0;
+@@ -446,4 +444,21 @@
  int psx_idle_skip_is_enabled(void) { return idle_skip_on(); }
 
 +// A changed target or a store rules out an idle loop. Record only
@@ -1760,24 +1996,346 @@
 +
  void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
  #ifdef PSX_COSIM
-@@ -482,10 +482,7 @@
-         int32_t progress_delta = changed_count == 1
-             ? (int32_t)(cpu->gpr[changed] - s_idle_gpr[changed]) : 0;
+@@ -471,31 +486,14 @@
+         g_guest_store_count == s_idle_last_stores &&
+         g_mmio_access_count == s_idle_last_mmio) {
+-        int changed = -1, changed_count = 0;
+-        for (int i = 1; i < 32; i++) {
+-            if (cpu->gpr[i] != s_idle_gpr[i]) {
+-                changed = i;
+-                changed_count++;
+-                if (changed_count > 1) break;
+-            }
+-        }
+-        if (cpu->hi != s_idle_hi || cpu->lo != s_idle_lo) changed_count = 2;
+-        int32_t progress_delta = changed_count == 1
+-            ? (int32_t)(cpu->gpr[changed] - s_idle_gpr[changed]) : 0;
 -        /* Besides the original invariant-register loop, accept exactly one
 -         * monotonically decrementing timeout register. Skipped iterations apply
 -         * the same decrements and stop before zero so the real exit branch still
 -         * executes. No stores/MMIO are allowed, so there is no hidden work. */
 -        int progress_reg = changed_count == 0 ? -1
 -                         : (changed_count == 1 && progress_delta == -1 ? changed : -2);
-+        // Browser fast-forward requires a fixed point. A changing counter
-+        // could be tested against a nonzero bound on the next iteration.
-+        int progress_reg = changed_count == 0 ? -1 : -2;
-         uint32_t quantum = (uint32_t)(cyc - s_idle_last_cycle);
-         if (progress_reg != -2 && quantum > 0 && quantum <= IDLE_QUANTUM_MAX) {
-@@ -536,5 +533,5 @@
+-        uint32_t quantum = (uint32_t)(cyc - s_idle_last_cycle);
+-        if (progress_reg != -2 && quantum > 0 && quantum <= IDLE_QUANTUM_MAX) {
+-            if (quantum == s_idle_quantum &&
+-                progress_reg == s_idle_progress_reg &&
+-                progress_delta == s_idle_progress_delta) {
+-                if (s_idle_streak < 1000000u) s_idle_streak++;
++        // Only fixed points can skip. Compare until the first change and
++        // avoid recopying the register file on every stable poll.
++        int stable = cpu->hi == s_idle_hi && cpu->lo == s_idle_lo &&
++            !memcmp(cpu->gpr + 1, s_idle_gpr + 1, 31 * sizeof(uint32_t));
++        uint64_t quantum = cyc - s_idle_last_cycle;
++        if (stable && quantum && quantum <= IDLE_QUANTUM_MAX) {
++            if (quantum == s_idle_quantum) {
++                if (s_idle_streak < 1000000u) ++s_idle_streak;
+             } else {
+-                s_idle_quantum = quantum;
+-                s_idle_progress_reg = progress_reg;
+-                s_idle_progress_delta = progress_delta;
++                s_idle_quantum = (uint32_t)quantum;
+                 s_idle_streak = 1;
+             }
+@@ -503,8 +501,6 @@
+             s_idle_streak = 0;
+             s_idle_quantum = 0;
+-            s_idle_progress_reg = -2;
+-            s_idle_progress_delta = 0;
++            if (!stable) idle_snapshot_regs(cpu);
+         }
+-        idle_snapshot_regs(cpu);
+     } else if (check_pc == s_idle_pc &&
+                g_guest_store_count == s_idle_last_stores &&
+@@ -518,12 +514,8 @@
+         s_idle_streak = 0;
+         s_idle_quantum = 0;
+-        s_idle_progress_reg = -2;
+-        s_idle_progress_delta = 0;
+     } else {
+         s_idle_pc = check_pc;
+         s_idle_streak = 0;
+         s_idle_quantum = 0;
+-        s_idle_progress_reg = -2;
+-        s_idle_progress_delta = 0;
+         s_idle_have_snap = 0;
+     }
+@@ -536,17 +528,8 @@
      uint32_t dist = devices_cycles_to_next_idle_event();
      if (dist <= q) return;               /* one real iteration reaches it */
 -    uint32_t k = (dist + q - 1u) / q;    /* first check boundary >= event */
+-    if (s_idle_progress_reg > 0) {
+-        uint32_t value = cpu->gpr[s_idle_progress_reg];
+-        uint32_t max_k = value > 1u ? value - 1u : 0u;
+-        if (k > max_k) k = max_k;
+-        if (k == 0) return;
+-    }
 +    uint32_t k = (dist - 1u) / q;  /* execute the event-crossing iteration normally */
-     if (s_idle_progress_reg > 0) {
-         uint32_t value = cpu->gpr[s_idle_progress_reg];
+     uint64_t skip = (uint64_t)k * q;
+     if (skip > IDLE_SKIP_MAX_CYCLES) return;
+
+-    if (s_idle_progress_reg > 0)
+-        cpu->gpr[s_idle_progress_reg] -= k;
+-
+     g_idle_skip_count++;
+     g_idle_skip_cycles += skip;
+@@ -585,5 +568,4 @@
+     s_idle_streak = 0;
+     s_idle_have_snap = 0;
+-    s_idle_progress_reg = -2;
+     s_idle_last_cycle = psx_cycle_count;
+     /* GTE/muldiv completion deadlines and load-absorb give-back are host-only
+--- a/src/spu.c
++++ b/src/spu.c
+@@ -18,4 +18,14 @@
+
+ #include "spu.h"
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++/* Independent 32-bit lanes: dry L/R, reverb send L/R. Multiply before
++ * shifting (including -32768 * -32768), then sum without saturation. */
++static inline v128_t web_voice_mix(v128_t buses, int16_t sample, int16_t l, int16_t r, int send) {
++    v128_t gain = wasm_i32x4_make(l, r, send ? l : 0, send ? r : 0);
++    v128_t scaled = wasm_i32x4_mul(wasm_i32x4_splat(sample), gain);
++    return wasm_i32x4_add(buses, wasm_i32x4_shr(scaled, 15));
++}
++#endif
+ #include "spu_gauss.h"
+ #include "spu_shadow.h"
+@@ -437,9 +447,10 @@
+     }
+
+-    for (uint32_t i = 0; i < in_frames; i++) {
+-        cd_ring[cd_write_pos * 2u + 0u] = stereo[i * 2u + 0u];
+-        cd_ring[cd_write_pos * 2u + 1u] = stereo[i * 2u + 1u];
+-        cd_write_pos = (cd_write_pos + 1u) % SPU_CD_RING_FRAMES;
+-    }
++    uint32_t first = SPU_CD_RING_FRAMES - cd_write_pos;
++    if (first > in_frames) first = in_frames;
++    memcpy(cd_ring + cd_write_pos * 2u, stereo, first * 2u * sizeof(*stereo));
++    if (first < in_frames)
++        memcpy(cd_ring, stereo + first * 2u, (in_frames - first) * 2u * sizeof(*stereo));
++    cd_write_pos = (cd_write_pos + in_frames) % SPU_CD_RING_FRAMES;
+     cd_frame_count += in_frames;
+     cd_push_frames += in_frames;
+@@ -1153,4 +1164,7 @@
+
+             if (any_voice) {
++#ifdef __wasm_simd128__
++                v128_t buses = wasm_i32x4_splat(0);
++#endif
+                 for (int v = 0; v < SPU_VOICE_COUNT; v++) {
+                     int16_t s = voice_next_sample(v);
+@@ -1166,4 +1180,7 @@
+                     }
+                     if (!s) continue;
++#ifdef __wasm_simd128__
++                    buses = web_voice_mix(buses, s, vl, vr, (eon >> v) & 1);
++#else
+                     int32_t cl = ((int32_t)s * vl) >> 15;
+                     int32_t cr = ((int32_t)s * vr) >> 15;
+@@ -1176,5 +1193,12 @@
+                         rev_send_r += cr;
+                     }
++#endif
+                 }
++#ifdef __wasm_simd128__
++                voice_l = wasm_i32x4_extract_lane(buses, 0);
++                voice_r = wasm_i32x4_extract_lane(buses, 1);
++                rev_send_l = wasm_i32x4_extract_lane(buses, 2);
++                rev_send_r = wasm_i32x4_extract_lane(buses, 3);
++#endif
+             }
+             mix_l = voice_l;
+--- a/src/cdrom.c
++++ b/src/cdrom.c
+@@ -1228,4 +1228,6 @@
+     static const int k1[5] = { 0, 0, -52, -55, -60 };
+     int pair = 0;
++    int32_t l0 = xa_hist_l[0], l1 = xa_hist_l[1];
++    int32_t r0 = xa_hist_r[0], r1 = xa_hist_r[1];
+
+     for (int g = 0; g < XA_SOUND_GROUPS; g++) {
+@@ -1243,19 +1245,17 @@
+             for (int i = 0; i < 28; i++) {
+                 uint8_t b = grp[16 + blk + i * 4];
+-                int32_t nib_l = b & 0x0F;
+-                int32_t nib_r = (b >> 4) & 0x0F;
+-                if (nib_l >= 8) nib_l -= 16;
+-                if (nib_r >= 8) nib_r -= 16;
+-
+-                int32_t sample_l = (nib_l << shift_l)
+-                    + ((k0[filter_l] * xa_hist_l[0] + k1[filter_l] * xa_hist_l[1] + 32) >> 6);
+-                int32_t sample_r = (nib_r << shift_r)
+-                    + ((k0[filter_r] * xa_hist_r[0] + k1[filter_r] * xa_hist_r[1] + 32) >> 6);
++                int32_t nib_l = ((b & 15) ^ 8) - 8;
++                int32_t nib_r = (b ^ 128) / 16 - 8;
++
++                int32_t sample_l = (nib_l * (1 << shift_l))
++                    + ((k0[filter_l] * l0 + k1[filter_l] * l1 + 32) >> 6);
++                int32_t sample_r = (nib_r * (1 << shift_r))
++                    + ((k0[filter_r] * r0 + k1[filter_r] * r1 + 32) >> 6);
+                 sample_l = clamp16_cd(sample_l);
+                 sample_r = clamp16_cd(sample_r);
+-                xa_hist_l[1] = xa_hist_l[0];
+-                xa_hist_l[0] = sample_l;
+-                xa_hist_r[1] = xa_hist_r[0];
+-                xa_hist_r[0] = sample_r;
++                l1 = l0;
++                l0 = sample_l;
++                r1 = r0;
++                r0 = sample_r;
+
+                 out[pair * 2 + 0] = (int16_t)sample_l;
+@@ -1266,4 +1266,6 @@
+     }
+
++    xa_hist_l[0] = l0; xa_hist_l[1] = l1;
++    xa_hist_r[0] = r0; xa_hist_r[1] = r1;
+     return pair;
+ }
+@@ -1273,4 +1275,5 @@
+     static const int k1[5] = { 0, 0, -52, -55, -60 };
+     int pair = 0;
++    int32_t l0 = xa_hist_l[0], l1 = xa_hist_l[1];
+
+     for (int g = 0; g < XA_SOUND_GROUPS; g++) {
+@@ -1285,12 +1288,11 @@
+                 for (int i = 0; i < 28; i++) {
+                     uint8_t b = grp[16 + blk + i * 4];
+-                    int32_t sample_nibble = nibble ? ((b >> 4) & 0x0F) : (b & 0x0F);
+-                    if (sample_nibble >= 8) sample_nibble -= 16;
+-
+-                    int32_t sample = (sample_nibble << shift)
+-                        + ((k0[filter] * xa_hist_l[0] + k1[filter] * xa_hist_l[1] + 32) >> 6);
++                    int32_t sample_nibble = (((b >> (4 * nibble)) & 15) ^ 8) - 8;
++
++                    int32_t sample = (sample_nibble * (1 << shift))
++                        + ((k0[filter] * l0 + k1[filter] * l1 + 32) >> 6);
+                     sample = clamp16_cd(sample);
+-                    xa_hist_l[1] = xa_hist_l[0];
+-                    xa_hist_l[0] = sample;
++                    l1 = l0;
++                    l0 = sample;
+
+                     out[pair * 2 + 0] = (int16_t)sample;
+@@ -1302,6 +1304,7 @@
+     }
+
+-    xa_hist_r[0] = xa_hist_l[0];
+-    xa_hist_r[1] = xa_hist_l[1];
++    xa_hist_l[0] = l0; xa_hist_l[1] = l1;
++    xa_hist_r[0] = l0;
++    xa_hist_r[1] = l1;
+     return pair;
+ }
+@@ -1312,4 +1315,7 @@
+     int out_frames = 0;
+     int in_pos = 0;
++    /* Both accepted XA rates are exact multiples of 6300 Hz. Working in
++     * sevenths keeps even full-scale interpolation products in int32_t. */
++    const int step = sample_rate == 37800 ? 6 : 3;
+     int phase = 0;
+
+@@ -1320,11 +1326,11 @@
+         int32_t next_l = in[next_pos * 2 + 0];
+         int32_t next_r = in[next_pos * 2 + 1];
+-        out[out_frames * 2 + 0] = (int16_t)(cur_l + ((next_l - cur_l) * phase) / 44100);
+-        out[out_frames * 2 + 1] = (int16_t)(cur_r + ((next_r - cur_r) * phase) / 44100);
++        out[out_frames * 2 + 0] = (int16_t)(cur_l + ((next_l - cur_l) * phase) / 7);
++        out[out_frames * 2 + 1] = (int16_t)(cur_r + ((next_r - cur_r) * phase) / 7);
+         out_frames++;
+
+-        phase += sample_rate;
+-        while (phase >= 44100) {
+-            phase -= 44100;
++        phase += step;
++        if (phase >= 7) {
++            phase -= 7;
+             in_pos++;
+         }
+--- a/src/gte.cpp
++++ b/src/gte.cpp
+@@ -7,4 +7,7 @@
+ #include <cstdio>
+ #include <cstring>
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+
+ extern "C" uint32_t psx_read_word(uint32_t addr);
+@@ -79,7 +82,34 @@
+ static inline int  gte_instr_sf(uint32_t instr) { return (instr & (1u << 19)) ? 12 : 0; }
+
++#ifdef __wasm_simd128__
++// Compute three exact signed 3x3 row products. The first two columns
++// fit a single shuffle and dot product. Two int16 products can sum to
++// +2^31, but never -2^31, so correct that one wrapped result before
++// adding the final column and any translation in full precision.
++static inline int64_t web_pair_sum(int32_t xy) {
++    return xy == INT32_MIN ? INT64_C(2147483648) : xy;
++}
++
++static inline void web_transform(const int16_t m[3][3], const int16_t v[3],
++                                 int64_t& x, int64_t& y, int64_t& z) {
++    v128_t first = wasm_v128_load(m);
++    v128_t rows = wasm_i16x8_shuffle(first, first, 0, 1, 3, 4, 6, 7, 0, 1);
++    v128_t xy = wasm_i32x4_dot_i16x8(rows, wasm_v128_load32_splat(v));
++    x = web_pair_sum(wasm_i32x4_extract_lane(xy, 0)) + m[0][2] * v[2];
++    y = web_pair_sum(wasm_i32x4_extract_lane(xy, 1)) + m[1][2] * v[2];
++    z = web_pair_sum(wasm_i32x4_extract_lane(xy, 2)) + m[2][2] * v[2];
++}
++#endif
++
+ // Transform a vertex by Light matrix → IR1/IR2/IR3 (step 1 of lighting)
+ static void light_transform(GTEState* gte, int16_t* V, uint32_t instr) {
+     const bool lm = gte_instr_lm(instr);
++#ifdef __wasm_simd128__
++    int64_t mac1, mac2, mac3;
++    web_transform(gte->L, V, mac1, mac2, mac3);
++    mac1 >>= 12;
++    mac2 >>= 12;
++    mac3 >>= 12;
++#else
+     int64_t mac1 = ((int64_t)gte->L[0][0] * V[0] +
+                     (int64_t)gte->L[0][1] * V[1] +
+@@ -91,4 +121,5 @@
+                     (int64_t)gte->L[2][1] * V[1] +
+                     (int64_t)gte->L[2][2] * V[2]) >> 12;
++#endif
+     gte->MAC1 = static_cast<int32_t>(mac1);
+     gte->MAC2 = static_cast<int32_t>(mac2);
+@@ -806,4 +837,11 @@
+
+     // Step 1: Matrix multiplication + translation
++#ifdef __wasm_simd128__
++    int64_t mac1, mac2, mac3;
++    web_transform(gte->RT, V, mac1, mac2, mac3);
++    mac1 += (int64_t)gte->TR[0] * 4096;
++    mac2 += (int64_t)gte->TR[1] * 4096;
++    mac3 += (int64_t)gte->TR[2] * 4096;
++#else
+     int64_t mac1 = (int64_t)gte->TR[0] * 4096 +
+                    (int64_t)gte->RT[0][0] * V[0] +
+@@ -818,4 +856,5 @@
+                    (int64_t)gte->RT[2][1] * V[1] +
+                    (int64_t)gte->RT[2][2] * V[2];
++#endif
+
+     // Overflow flags always check the >>12 view (hardware).
+@@ -1248,7 +1287,15 @@
+
+     // Multiply
++#ifdef __wasm_simd128__
++    int64_t mac1, mac2, mac3;
++    web_transform(M, V, mac1, mac2, mac3);
++    mac1 += T[0];
++    mac2 += T[1];
++    mac3 += T[2];
++#else
+     int64_t mac1 = T[0] + (int64_t)M[0][0] * V[0] + (int64_t)M[0][1] * V[1] + (int64_t)M[0][2] * V[2];
+     int64_t mac2 = T[1] + (int64_t)M[1][0] * V[0] + (int64_t)M[1][1] * V[1] + (int64_t)M[1][2] * V[2];
+     int64_t mac3 = T[2] + (int64_t)M[2][0] * V[0] + (int64_t)M[2][1] * V[1] + (int64_t)M[2][2] * V[2];
++#endif
+
+     if (sf) {
