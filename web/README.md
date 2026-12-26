@@ -11,7 +11,11 @@ Use a fresh checkout so existing generated code and saves stay intact.
   3× and smooths edges. **Ultra** renders at 4× internally.
 - **Battery Saver** limits eligible display updates to about 30 per second
   at full speed. Simulation, input and sound keep running. It exempts
-  24-bit movies and forced updates. **Automatic** starts at 3×.
+  24-bit movies and forced updates. **Automatic** starts at 3×. It turns
+  off costly effects first. When drawing looks cheap but CPU work stays
+  high, the player briefly tests a lower resolution. It restores the
+  previous scale if the change doesn't help. Select a fixed preset to
+  keep one internal resolution.
 - **Graphics → Advanced** holds display processing, fractional output scales,
   sharpening and manual profiles for menus, races and movies. Save and apply
   each look separately. Applying a look preserves audio and controls.
@@ -28,8 +32,9 @@ Use a fresh checkout so existing generated code and saves stay intact.
   Use the extended test with the same save slot for more reliable comparisons.
   It reloads that slot before each scale and replaces unsaved progress.
 - The audio thread uses AudioWorklet when available, with SDL fallback.
-  The output reserve adapts to callback gaps. This cannot restore time
-  lost when the emulated CPU falls behind. Save states use gzip when
+  The expanded meter shows the worklet's output target. This is only
+  part of the total audio queue. The reserve adapts to callback gaps.
+  This cannot restore time lost when the emulated CPU falls behind. Save states use gzip when
   supported, and existing uncompressed slots remain readable.
   Older players cannot load compressed slots. Use a separate slot if you
   want to keep a save compatible with the previous player.

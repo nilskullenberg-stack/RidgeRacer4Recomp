@@ -20,6 +20,15 @@ async function exercise() {
   time += 100;
   sink.request();
   if (sink.targetMs !== 120) throw Error("Target did not grow");
+  // Missing one VBlank each second should retain a 34 + 20 ms cushion,
+  // without locking the target to an earlier 100 ms stall forever.
+  for (let i = 0; i < 800; ++i) {time += i % 60 ? 16.7 : 34; sink.request();}
+  if (sink.targetMs !== 54) throw Error("Stuck after jitter: " + sink.targetMs);
+  for (let i = 0; i < 240; ++i) {
+    time += i % 30 ? 16.7 : 70;
+    sink.request();
+    if (sink.targetMs < 90) throw Error("Lost recurring stall reserve");
+  }
   for (let i = 0; i < 1600; ++i) {time += 16.7; sink.request();}
   if (sink.targetMs !== 28) throw Error("Target did not decay");
   delete performance.now;

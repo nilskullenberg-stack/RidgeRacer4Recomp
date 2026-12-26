@@ -52,7 +52,10 @@ Module['webAudio'] = (() => {
     registerProcessor('stereo-sink', StereoSink);
   `;
   let context, node, queued = 0, missing = 0, dropped = 0;
-  let last = 0, stable = 0;
+  let last = 0, elapsed = 0, peak = 0;
+  function resetCadence() {
+    last = elapsed = peak = 0;
+  }
   const worker = typeof importScripts === 'function';
   const enabled = !worker && typeof AudioWorkletNode !== 'undefined' && typeof AudioContext !== 'undefined' &&
     new URLSearchParams(location.search).get('audio') !== 'sdl';
@@ -67,7 +70,7 @@ Module['webAudio'] = (() => {
     } catch (_) { /* open() can still fall back to SDL */ }
   }
   function visibility() {
-    last = stable = 0;
+    resetCadence();
     if (document.hidden) context.suspend().catch(() => {});
     else unlock();
   }
@@ -84,7 +87,7 @@ Module['webAudio'] = (() => {
         if (lost) {
           this.pressure = true;
           this.targetMs = Math.min(120, this.targetMs + 8);
-          stable = 0;
+          elapsed = peak = 0;
         }
       };
     },
@@ -115,7 +118,7 @@ Module['webAudio'] = (() => {
             resolve(data.audioReady);
           } else if (data?.audioState && context) {
             context.state = data.audioState;
-            last = stable = 0;
+            resetCadence();
           }
         });
         self.postMessage({audioOpen: true});
@@ -131,6 +134,7 @@ Module['webAudio'] = (() => {
           numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2]
         });
         this.listen();
+        context.onstatechange = resetCadence;
         node.connect(context.destination);
         document.addEventListener('visibilitychange', visibility);
         Module['audioBackend'] = 'worklet';
@@ -151,14 +155,15 @@ Module['webAudio'] = (() => {
       if (document.hidden || context.state !== 'running') return 0;
       const now = performance.now(), gap = last ? now - last : 0;
       last = now;
-      // Grow immediately after delayed producer callbacks. Decay slowly
-      // at full frame rate so a jittery producer keeps useful headroom.
-      if (gap > 30) {
-        this.targetMs = Math.min(120, Math.max(this.targetMs, gap + 20));
-        stable = 0;
-      } else if ((stable += gap) >= 2000) {
-        this.targetMs = Math.max(28, this.targetMs - 8);
-        stable = 0;
+      // Track the worst gap per two-second window. Occasional missed
+      // VBlanks must not pin the reserve at a much older stall's peak.
+      const need = Math.min(120, Math.max(28, gap + (gap > 30 ? 20 : 10)));
+      peak = Math.max(peak, need);
+      this.targetMs = Math.max(this.targetMs, need);
+      elapsed += gap;
+      if (elapsed >= 2000) {
+        this.targetMs = Math.max(peak, this.targetMs - 16);
+        elapsed = peak = 0;
       }
       const fill = this.queueMs();
       this.pressure = fill < Math.max(15, gap);

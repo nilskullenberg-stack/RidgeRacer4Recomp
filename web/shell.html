@@ -314,7 +314,7 @@ main:fullscreen #quick { display:block }
 </div>
 <div id="adaptiveBox" hidden>
 <label><input id="autoScale" type="checkbox"> Adaptive resolution <small id="autoStatus"></small></label>
-<p>Reduce effects and resolution during slowdowns. The selected preset sets the ceiling. Movies keep their original detail.</p>
+<p>Reduce effects first. When CPU work is high, try a lower resolution and undo it if performance stays the same. Movies keep their original detail.</p>
 </div>
 <div id="benchmark" hidden>
 <strong>Race benchmark</strong>
@@ -458,6 +458,8 @@ var Module = {
     if (Module.frameSummary) details += '\n' + Module.frameSummary;
     if (Module.discCache) details += '\nStreaming · ' + (Module.discCache.cached / 1048576).toFixed(1) + ' MiB';
     if (Module.audioBackend) details += '\nAudio · ' + Module.audioBackend;
+    if (Module.audioBackend === 'worklet' && Module.webAudio?.targetMs)
+      details += ' · Output target ' + Math.round(Module.webAudio.targetMs) + ' ms';
     return info ? details + '\n' + info : details;
   }
   function updateMeter() {
