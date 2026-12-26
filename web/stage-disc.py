@@ -1,5 +1,6 @@
 """Stage a clean, noncommercial static browser player from a disc-only build."""
 import argparse
+import hashlib
 import re
 import shutil
 from pathlib import Path
@@ -64,10 +65,50 @@ def add_links(page, href, label):
       </div>''')
 
 
-personal = add_links(shell.replace('{{{ SCRIPT }}}', ''), 'index.html', 'Use the disc player')
+personal = add_links(shell.replace('{{{ SCRIPT }}}', '').replace('id="memoryMode"', 'id="memoryMode" hidden'), 'index.html', 'Use the disc player')
 (out / 'personal.html').write_text(personal)
 html = (build / 'index.html').read_text()
 if 'src="index.js"' not in html:
     raise SystemExit('Missing Emscripten script.')
 html = html.replace('src="index.js"', 'src="index.js" onerror="Module.onAbort()"')
 (out / 'index.html').write_text(add_links(html, 'personal.html', 'Use a personal build'))
+
+# Cache only the validated player, with an opt-in control on the public page.
+button = """<button id="offline" hidden>Save player offline</button>
+<script>
+(() => {
+  if (!('serviceWorker' in navigator)) return;
+  const button = document.getElementById('offline');
+  button.hidden = false;
+  button.onclick = async () => {
+    button.disabled = true;
+    button.textContent = 'Saving player…';
+    try {
+      const registration = await navigator.serviceWorker.register('./offline.js', {updateViaCache:'none'});
+      const worker = registration.installing;
+      if (worker) await new Promise((resolve, reject) => {
+        function check() {
+          if (worker.state === 'redundant') reject();
+          if (['installed','activating','activated'].includes(worker.state)) resolve();
+        }
+        worker.addEventListener('statechange', check);
+        check();
+      });
+      button.textContent = registration.waiting && registration.active
+        ? 'Update saved · close all player tabs' : 'Player saved · keep your disc files';
+    } catch {
+      button.textContent = 'Offline unavailable · retry';
+      button.disabled = false;
+    }
+  };
+})();
+</script>"""
+page = out / 'index.html'
+page.write_text(page.read_text().replace('<div class="discLinks">', '<div class="discLinks">' + button)
+                .replace('</head>', '<link rel="preload" href="index.wasm" as="fetch" crossorigin></head>'))
+digest = hashlib.sha256()
+for file in sorted(out.iterdir()):
+    digest.update(file.read_bytes())
+worker = (root / 'web/offline.js').read_text()
+digest.update(worker.encode())
+(out / 'offline.js').write_text(worker.replace('__VERSION__', digest.hexdigest()[:20]))

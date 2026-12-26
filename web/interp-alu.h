@@ -21,20 +21,51 @@ static inline int web_try_charge(CPUState *cpu) {
     return 1;
 }
 
+// A direct-mapped cache of short blocks. Only static decode results live
+// here. The full PC tags the block (including segment for absolute jumps).
+// Each slot is validated against the live word on every visit, just before
+// use. This also catches writes from DMA, overlays, restores and earlier
+// instructions in the same run, without depending on memory write hooks.
+typedef struct {
+    uint32_t word, arg;  // immediate, shift amount or direct branch target
+    uint8_t op, rs, rt, dst;
+} WebDecoded;
+enum { WEB_BLOCK_SIZE = 16, WEB_BLOCK_COUNT = 1024 };
+typedef struct {
+    uint32_t pc, valid;
+    WebDecoded ops[WEB_BLOCK_SIZE];
+} WebBlock;
+
+static __attribute__((noinline)) void web_decode(WebDecoded *d, uint32_t pc, uint32_t word) {
+    unsigned op = op_field(word);
+    d->word = word;
+    d->op = op;
+    d->rs = rs_field(word);
+    d->rt = rt_field(word);
+    d->dst = op ? d->rt : rd_field(word);
+    if (!op) d->arg = shamt_field(word);
+    else if (op == 2 || op == 3)
+        d->arg = ((pc + 4) & 0xf0000000u) | (target26(word) << 2);
+    else if (op >= 4 && op <= 7) d->arg = pc + 4 + ((uint32_t)simm16_field(word) << 2);
+    else if (op >= 12 && op <= 15) d->arg = imm16_field(word);
+    else d->arg = (uint32_t)simm16_field(word);
+}
+
+static inline int web_fetch_hit(uint32_t pc) {
+    return !g_psx_icache_active || g_psx_icache_tv[(pc & 0xffcu) >> 2] == pc;
+}
+
 static inline int web_can_start_run(uint32_t pc) {
-    if (s_ld_pend_armed || g_ls_replay_active || g_event_step_conservative ||
-        g_precise_mode || (pc & 0x1fffffffu) < DIRTY_RAM_KERNEL_WINDOW_END ||
-        g_psx_icache_active < 0 ||
-        (g_psx_icache_active && g_psx_icache_tv[(pc & 0xffcu) >> 2] != pc) ||
-        psx_cycle_count + 1 >= psx_next_service_cycle ||
-        pgxp_enabled() || psx_ws_backdrop_preload()) return 0;
-    return 1;
+    uint32_t phys = pc & 0x1fffffffu;
+    return !s_ld_pend_armed && !g_ls_replay_active && !g_event_step_conservative &&
+        !g_precise_mode && !(pc & 3) && phys >= DIRTY_RAM_KERNEL_WINDOW_END &&
+        phys < 0x200000u && g_psx_icache_active >= 0 &&
+        !pgxp_enabled() && !psx_ws_backdrop_preload();
 }
 
 static inline __attribute__((always_inline)) int web_finish_alu(
         CPUState *cpu, uint32_t pc, unsigned op, unsigned rs, unsigned rt,
         unsigned rd, unsigned dst, unsigned value) {
-    if (!web_can_start_run(pc)) return 0;
     if (!web_try_charge(cpu)) return 0;
     exec_pc_table_record(pc);
     /* Same order as interp_cyc_step. The fixed register roles replace
@@ -49,17 +80,15 @@ static inline __attribute__((always_inline)) int web_finish_alu(
 }
 
 static inline __attribute__((always_inline)) int web_basic_alu(
-        CPUState *cpu, uint32_t pc, uint32_t insn) {
-    unsigned op = op_field(insn);
-    if (op && op != 9 && (op < 12 || op > 15)) return 0;
-    unsigned rs = rs_field(insn), rt = rt_field(insn), rd = rd_field(insn);
-    unsigned dst = op ? rt : rd;
+        CPUState *cpu, uint32_t pc, const WebDecoded *d) {
+    unsigned op = d->op, rs = d->rs, rt = d->rt, dst = d->dst;
+    uint32_t insn = d->word;
     unsigned a = cpu->gpr[rs], b = cpu->gpr[rt], value;
     if (!op) {
         switch (funct_field(insn)) {
-        case 0: value = b << shamt_field(insn); rs = 0; break;
-        case 2: value = b >> shamt_field(insn); rs = 0; break;
-        case 3: value = (uint32_t)((int32_t)b >> shamt_field(insn)); rs = 0; break;
+        case 0: value = b << d->arg; rs = 0; break;
+        case 2: value = b >> d->arg; rs = 0; break;
+        case 3: value = (uint32_t)((int32_t)b >> d->arg); rs = 0; break;
         case 4: value = b << (a & 31); break;
         case 6: value = b >> (a & 31); break;
         case 7: value = (uint32_t)((int32_t)b >> (a & 31)); break;
@@ -79,20 +108,21 @@ static inline __attribute__((always_inline)) int web_basic_alu(
         case 9: {
             uint32_t widened;
             if (psx_ws_angle_site(pc, insn, &widened) || psx_ws_is_cull_bias_site(pc)) return 0;
-            value = a + (uint32_t)simm16_field(insn);
+            value = a + d->arg;
             break;
         }
-        case 12: value = a & imm16_field(insn); break;
-        case 13: value = a | imm16_field(insn); break;
-        case 14: value = a ^ imm16_field(insn); break;
-        default: // LUI has no source register dependency.
+        case 12: value = a & d->arg; break;
+        case 13: value = a | d->arg; break;
+        case 14: value = a ^ d->arg; break;
+        case 15: // LUI has no source register dependency.
             if (psx_ws_is_signed_x_bound_site(pc, insn)) return 0;
             rs = 0;
-            value = (uint32_t)imm16_field(insn) << 16;
+            value = d->arg << 16;
             break;
+        default: return 0;
         }
     }
-    return web_finish_alu(cpu, pc, op, rs, rt, rd, dst, value);
+    return web_finish_alu(cpu, pc, op, rs, rt, dst, dst, value);
 }
 
 // Keep extra widescreen probes out of the common arithmetic path.
@@ -138,16 +168,12 @@ static __attribute__((noinline)) int web_compare_alu(
     return web_finish_alu(cpu, pc, op, rs, rt, rd, op ? rt : rd, value);
 }
 
-static inline int web_try_alu(CPUState *cpu, uint32_t pc, uint32_t insn) {
-    return web_basic_alu(cpu, pc, insn) || web_compare_alu(cpu, pc, insn);
-}
-
-// Aligned RAM LW after the interpreter's address, feature and cache checks.
-// A normal load charges at most eight cycles including the base and fudge.
-// Reserve room for both charges before touching the interlock. At deadlines
-// use the framework path so devices see each intermediate state.
+// Aligned main RAM only. Reserve both charges before touching the
+// interlock. Byte reads use psx_advance_cycles in memory.c, which publishes
+// pending charges immediately, unlike the inline word and halfword paths.
+extern int web_plain_byte_allowed(void);
 static __attribute__((noinline)) int web_try_load(
-        CPUState *cpu, uint32_t addr, unsigned rs, unsigned rt) {
+        CPUState *cpu, uint32_t addr, unsigned rs, unsigned rt, unsigned op) {
     if (g_psx_load_delay <= 0 || g_ls_mode || g_ds_recording ||
         g_ls_replay_active || g_event_step_conservative || psx_in_device_service ||
         g_psx_cyc_local_acc || g_psx_cyc_bb_defer) return 0;
@@ -159,7 +185,11 @@ static __attribute__((noinline)) int web_try_load(
         uint64_t room = psx_next_service_cycle - psx_cycle_count;
         limit = room < PSX_CYC_BATCH_SOFT ? (uint32_t)room : PSX_CYC_BATCH_SOFT;
     }
-    if (pending >= limit || limit - pending <= 8) return 0;
+    if (pending >= limit || limit - pending <= 8 ||
+        psx_next_service_cycle <= psx_cycle_count ||
+        psx_next_service_cycle - psx_cycle_count <= (uint64_t)pending + 8) return 0;
+    int byte = op == 0x20 || op == 0x24;
+    if (byte && !web_plain_byte_allowed()) return 0;
 
     uint8_t *credit = &cpu->read_absorb[cpu->read_absorb_which];
     if (*credit) --*credit;
@@ -173,58 +203,174 @@ static __attribute__((noinline)) int web_try_load(
     g_psx_cyc_batch_limit = limit;
     g_psx_cyc_batch = pending + 5 + ((cpu->read_fudge >> 4) & 2u);
     cpu->ld_which_t = (uint8_t)rt;
-    memcpy(&cpu->gpr[rt], g_psx_ram + (addr & 0x1fffffu), 4);
+    const uint8_t *src = g_psx_ram + (addr & 0x1fffffu);
+    if (op == 0x23) memcpy(&cpu->gpr[rt], src, 4);
+    else if (byte) {
+        psx_cycle_count += g_psx_cyc_batch;
+        g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+        cpu->gpr[rt] = op == 0x20 ? (uint32_t)(int8_t)*src : *src;
+    } else {
+        uint16_t v;
+        memcpy(&v, src, 2);
+        cpu->gpr[rt] = op == 0x21 ? (uint32_t)(int16_t)v : v;
+    }
     cpu->gpr[0] = 0;
     return 1;
 }
 
 extern void psx_write_word(uint32_t, uint32_t);
+extern void psx_write_half(uint32_t, uint16_t);
+extern void psx_write_byte(uint32_t, uint8_t);
 extern int web_plain_store_allowed(uint32_t addr);
-extern void web_plain_store(uint32_t addr, uint32_t value);
+extern void web_plain_store(uint32_t addr, uint32_t value, unsigned width);
 
-// Check each word access separately. The caller verified the run can start,
-// and no successful instruction in a run can invoke device service.
-static inline int web_linear_word(CPUState *cpu, uint32_t pc, uint32_t insn) {
-    unsigned op = op_field(insn), rs = rs_field(insn), rt = rt_field(insn);
-    uint32_t addr = cpu->gpr[rs] + (uint32_t)simm16_field(insn);
-    if ((addr & 3u) || (addr & 0x1fffffffu) >= 0x00800000u ||
-        (g_psx_icache_active && g_psx_icache_tv[(pc & 0xffcu) >> 2] != pc) ||
-        psx_ws_is_cull_plane_nx_site(pc) || psx_ws_is_cull_xclip_load_site(pc)) return 0;
-    if (op == 0x23) return web_try_load(cpu, addr, rs, rt);
-    if (cpu->write_word != psx_write_word || g_ls_mode || g_ds_recording ||
-        psx_in_device_service || g_psx_cyc_local_acc || g_psx_cyc_bb_defer ||
-        psx_cycle_count + 1 >= psx_next_service_cycle ||
+static inline int web_memory(CPUState *cpu, uint32_t pc, const WebDecoded *d) {
+    unsigned rs = d->rs, rt = d->rt, op = d->op;
+    uint32_t addr = cpu->gpr[rs] + d->arg;
+    if (addr >= 0xc0000000u || (addr & 0x1fffffffu) >= 0x00800000u) return 0;
+    unsigned width;
+    switch (op) {
+    case 0x23:
+        if ((addr & 3) || psx_ws_is_cull_plane_nx_site(pc) ||
+            psx_ws_is_cull_xclip_load_site(pc)) return 0;
+        break;
+    case 0x21: case 0x25: if (addr & 1) return 0; break;
+    case 0x20: case 0x24: break;
+    case 0x28:
+        if (cpu->write_byte != psx_write_byte) return 0;
+        width = 1;
+        break;
+    case 0x29:
+        if ((addr & 1) || cpu->write_half != psx_write_half || psx_ws_is_backdrop_site(pc))
+            return 0;
+        width = 2;
+        break;
+    case 0x2b:
+        if ((addr & 3) || cpu->write_word != psx_write_word) return 0;
+        width = 4;
+        break;
+    default: return 0;
+    }
+    if (op < 0x28) return web_try_load(cpu, addr, rs, rt, op);
+    if (g_ls_mode || g_ds_recording || psx_in_device_service ||
+        g_psx_cyc_local_acc || g_psx_cyc_bb_defer ||
         !web_plain_store_allowed(addr) || !web_try_charge(cpu)) return 0;
     if (rs) cpu->read_absorb[rs] = 0;
     if (rt) cpu->read_absorb[rt] = 0;
     psx_cyc_lds(cpu);
     g_debug_last_store_pc = pc;
-    web_plain_store(addr, cpu->gpr[rt]);
+    web_plain_store(addr, cpu->gpr[rt], width);
     return 1;
 }
 
-// Keep branch slots out of the large suspendable dispatcher.
-static __attribute__((noinline)) int web_alu_slot(CPUState *cpu, uint32_t pc, uint32_t insn) {
-    return web_try_alu(cpu, pc, insn);
+// Fuse a branch and a common ALU slot. Both fetches and both cycle charges
+// must be safe before committing either instruction. The slot cannot modify
+// code or call a device. Stores, exceptions and all other slots go through
+// the ordinary branch handler, which resolves calls AFTER executing the slot.
+static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *d) {
+    if ((pc & 0x1fffffffu) >= 0x1ffffcu || !web_fetch_hit(pc + 4) ||
+        psx_next_service_cycle - psx_cycle_count <= (uint64_t)g_psx_cyc_batch + 2)
+        return 0;
+    uint32_t target = d->arg;
+    unsigned rs = d->rs, rt = d->rt;
+    switch (d->op) {
+    case 0:
+        if (d->word != 0x03e00008u || (cpu->gpr[31] & 3)) return 0;
+        target = cpu->gpr[31];
+        break;
+    case 2:
+        rs = rt = 0;
+        break;
+    case 3: {
+        // Never cache the decision to enter an interpreted callee.
+        extern int overlay_loader_is_candidate(uint32_t);
+        uint32_t phys = target & 0x1fffffffu;
+        if (!is_local_dirty_target(target) || overlay_loader_is_candidate(phys) ||
+            !dirty_ram_word_looks_decodable(fetch_word(phys))) return 0;
+        rs = 31;
+        rt = 0;
+        break;
+    }
+    case 4: case 5:
+        if ((cpu->gpr[rs] != cpu->gpr[rt]) ^ (d->op & 1u)) target = pc + 8;
+        break;
+    case 6: case 7:
+        if (((int32_t)cpu->gpr[rs] > 0) ^ (d->op & 1u)) target = pc + 8;
+        rt = 0;
+        break;
+    default: return 0;
+    }
+    uint32_t slot = fetch_word((pc + 4) & 0x1fffffffu);
+    unsigned op = op_field(slot), a = rs_field(slot), b = rt_field(slot);
+    unsigned dst = op ? b : rd_field(slot);
+    // The slot sees the new link, even if it immediately overwrites it.
+    uint32_t x = d->op == 3 && a == 31 ? pc + 8 : cpu->gpr[a];
+    uint32_t y = d->op == 3 && b == 31 ? pc + 8 : cpu->gpr[b];
+    uint32_t value;
+    if (!slot) value = 0;
+    else if (op == 9) {
+        uint32_t widened;
+        if (psx_ws_angle_site(pc + 4, slot, &widened) ||
+            psx_ws_is_cull_bias_site(pc + 4)) return 0;
+        value = x + (uint32_t)simm16_field(slot);
+    } else if (op == 0 && funct_field(slot) == 0x21) value = x + y;
+    else if (op == 0 && funct_field(slot) == 0x25) value = x | y;
+    else if (op == 0 && funct_field(slot) == 0x26) value = x ^ y;
+    else return 0;
+
+    // The reservation above includes any pending batch. Neither charge
+    // can fail or reach a device deadline, even if both credits are zero.
+    web_try_charge(cpu);
+    if (rs) cpu->read_absorb[rs] = 0;
+    if (rt) cpu->read_absorb[rt] = 0;
+    psx_cyc_lds(cpu);
+    if (d->op == 3) cpu->gpr[31] = pc + 8;
+    web_finish_alu(cpu, pc + 4, op, a, b, dst, dst, value);
+    cpu->pc = target;
+    return 1;
 }
 
-// Stay outside Asyncify for straight-line operations. Each instruction still
-// checks the cache and its own service deadline. No branches, device
-// calls or deferred instruction fetches can be part of a successful run.
-static __attribute__((noinline)) unsigned web_run_linear(
-        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t stop, unsigned budget) {
+// The result counts outer-loop instructions. A fused delay slot is counted
+// separately by the dispatcher, as in exec_delay_slot. Passing NULL forbids
+// transfers when the caller itself is executing a delay slot or movie stall.
+static __attribute__((noinline)) unsigned web_run_block(
+        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t stop,
+        unsigned budget, int *transfer) {
+    static WebBlock blocks[WEB_BLOCK_COUNT];
+    if (!budget || !web_can_start_run(pc)) return 0;
+    WebBlock *block = &blocks[((pc >> 2) ^ (pc >> 12)) & (WEB_BLOCK_COUNT - 1)];
+    if (block->pc != pc) {
+        block->pc = pc;
+        block->valid = 0;
+    }
+    // No successful operation can suspend or change feature flags. Check
+    // page/stop distances once. Guest tag and deadline checks stay per op.
+    unsigned left = (4096 - (pc & 4095)) >> 2;
+    if (budget > left) budget = left;
+    if (budget > WEB_BLOCK_SIZE) budget = WEB_BLOCK_SIZE;
+    if (stop > pc && !(stop & 3) && (stop - pc) / 4 < budget) budget = (stop - pc) / 4;
     unsigned done = 0;
-    while (done < budget) {
-        // LW and SW differ only in opcode bit 3.
-        if ((op_field(insn) & ~8u) == 0x23u) {
-            if ((!done && !web_can_start_run(pc)) || !web_linear_word(cpu, pc, insn)) break;
-        } else if (!web_try_alu(cpu, pc, insn)) break;
-        ++done;
+    for (;;) {
+        if (!web_fetch_hit(pc) || psx_cycle_count + 1 >= psx_next_service_cycle) break;
+        WebDecoded *d = &block->ops[done];
+        if (done >= block->valid || d->word != insn) {
+            web_decode(d, pc, insn);
+            block->valid = done + 1;
+        }
+        if (d->op >= 0x20) {
+            if (!web_memory(cpu, pc, d)) break;
+        } else if (d->op == 10 || d->op == 11 ||
+                   (!d->op && (funct_field(insn) & ~1u) == 0x2a)) {
+            if (!web_compare_alu(cpu, pc, insn)) break;
+        } else if ((d->op >= 2 && d->op <= 7) || insn == 0x03e00008u) {
+            if (transfer && web_branch_pair(cpu, pc, d)) {
+                *transfer = 1;
+                ++done;
+            }
+            break;
+        } else if (!web_basic_alu(cpu, pc, d)) break;
+        if (++done == budget) break;
         pc += 4;
-        // Let the dispatcher handle returns and dirty-page transitions.
-        if (done == budget || pc == stop || (pc & 0xfffu) < 4u ||
-            (pc & 0x1fffffffu) >= 0x200000u) break;
-        // A preceding store may have rewritten this very instruction.
         insn = fetch_word(pc & 0x1fffffffu);
     }
     return done;

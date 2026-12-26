@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 WEB = Path(__file__).resolve().parent
 # Use the real picker with a small loader that exercises both Emscripten
 # resource fetch paths, including Wasm streaming from a file-backed Blob.
-loader = (WEB / 'disc-picker.js').read_text() + """
+loader = (WEB / 'performance.js').read_text() + (WEB / 'disc-picker.js').read_text() + """
 (async () => {
   await WebAssembly.instantiateStreaming(fetch(Module.locateFile('index.wasm')));
   const req = new XMLHttpRequest();

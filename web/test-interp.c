@@ -41,9 +41,16 @@ int psx_ws_is_cull_xclip_load_site(uint32_t pc) { return bias; }
 uint32_t g_debug_last_store_pc;
 void psx_write_word(uint32_t addr, uint32_t value) { assert(0); }
 int web_plain_store_allowed(uint32_t addr) { return addr == 0x8007d808; }
-void web_plain_store(uint32_t addr, uint32_t value) {
+void psx_write_half(uint32_t addr, uint16_t value) { assert(0); }
+void psx_write_byte(uint32_t addr, uint8_t value) { assert(0); }
+int psx_ws_is_backdrop_site(uint32_t pc) { return bias; }
+static int watch, overlay;
+int web_plain_byte_allowed(void) { return !watch; }
+int overlay_loader_is_candidate(uint32_t phys) { return overlay; }
+int dirty_ram_is_dirty(uint32_t phys) { return phys < 0x200000; }
+void web_plain_store(uint32_t addr, uint32_t value, unsigned width) {
     assert(web_plain_store_allowed(addr));
-    memcpy(g_psx_ram + (addr & 0x1fffffu), &value, 4);
+    memcpy(g_psx_ram + (addr & 0x1fffffu), &value, width);
 }
 
 static uint8_t ram[2 << 20];
@@ -61,6 +68,16 @@ uint32_t psx_cyc_load_word_slow(CPUState *cpu, uint32_t addr, uint32_t rt, uint3
 static uint32_t random_word(void) {
     static uint32_t seed = 77;
     return seed = seed * 1664525u + 1013904223u;
+}
+
+static unsigned web_run_linear(CPUState *cpu, uint32_t pc, uint32_t insn,
+                               uint32_t stop, unsigned budget) {
+    return web_run_block(cpu, pc, insn, stop, budget, NULL);
+}
+
+static int web_try_alu(CPUState *cpu, uint32_t pc, uint32_t insn) {
+    if (op_field(insn) >= 0x20) return 0;
+    return web_run_linear(cpu, pc, insn, 0, 1);
 }
 
 static void check_runs(void) {
@@ -127,7 +144,7 @@ static void check_runs(void) {
     for (unsigned i = 0; i < 3; ++i) {
         cpu.gpr[10] = ref.gpr[10] = rejected[i];
         uint64_t cycles = psx_cycle_count;
-        assert(!web_linear_word(&cpu, pc + 4, block[1]));
+        assert(!web_run_linear(&cpu, pc + 4, block[1], 0, 1));
         assert(psx_cycle_count == cycles && !memcmp(&cpu, &ref, sizeof cpu));
     }
     // A run may begin with SW or LW. Cache misses and pending writeback
@@ -151,6 +168,133 @@ static void check_runs(void) {
     assert(web_run_linear(&cpu, pc, 0x8d490008, 0, 1) == 1);
     assert(cpu.gpr[9] == 55 && g_psx_cyc_batch > 0);
     puts("Linear run boundaries, timing and code replacement passed.");
+}
+
+static void check_pairs(void) {
+    const uint32_t pc = 0x8007dfc0, target = 0x80082000;
+    const uint32_t jal = 0x0c000000 | ((target >> 2) & 0x03ffffff);
+    const uint32_t jr = 0x03e00008;
+    const uint32_t branches[] = {jal, jal & ~(1u << 26), jr, 0x1043ffff,
+                                 0x1443ffff, 0x1840ffff, 0x1c40ffff};
+    const uint32_t slots[] = {0, 0x24420001, 0x03e07821, 0x0000f825, 0x03e21026};
+    uint8_t *code = ram + (pc & 0x1fffff);
+    uint8_t *callee = ram + (target & 0x1fffff);
+    memcpy(callee, &jr, 4);
+    g_psx_icache_active = 0;
+    psx_next_service_cycle = 200;
+    g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+    for (unsigned i = 0; i < 2800; ++i) {
+        unsigned which = i % 7;
+        uint32_t branch = branches[which], slot = slots[(i / 7) % 5];
+        memcpy(code + 4, &slot, 4);
+        CPUState cpu = {0};
+        cpu.gpr[31] = 0x80012340;
+        cpu.gpr[2] = random_word();
+        cpu.gpr[3] = (i & 1) ? cpu.gpr[2] : 0;
+        cpu.ld_which_t = i % 33;
+        cpu.ld_absorb = i % 6;
+        for (int k = 0; k < 33; ++k) cpu.read_absorb[k] = random_word() >> 30;
+        cpu.read_absorb_which = i % 32;
+        CPUState ref = cpu;
+        int transferred = 0;
+        psx_cycle_count = 100;
+        assert(web_run_block(&cpu, pc, branch, 0, 1, &transferred) == 1 && transferred);
+        uint64_t cycles = psx_cycle_count;
+        psx_cycle_count = 100;
+        interp_cyc_step(&ref, psx_cyc_dep_res_mask(branch));
+        switch (which) {
+        case 0: ref.gpr[31] = pc + 8; ref.pc = target; break;
+        case 1: ref.pc = target; break;
+        case 2: ref.pc = ref.gpr[31]; break;
+        case 3: ref.pc = ref.gpr[2] == ref.gpr[3] ? pc : pc + 8; break;
+        case 4: ref.pc = ref.gpr[2] != ref.gpr[3] ? pc : pc + 8; break;
+        case 5: ref.pc = (int32_t)ref.gpr[2] <= 0 ? pc : pc + 8; break;
+        case 6: ref.pc = (int32_t)ref.gpr[2] > 0 ? pc : pc + 8; break;
+        }
+        assert(web_try_alu(&ref, pc + 4, slot));
+        assert(psx_cycle_count == cycles && !memcmp(&ref, &cpu, sizeof cpu));
+    }
+    // A changed segment aliases the cache index. JAL derives the high nibble
+    // from the current PC. A new target or slot must be observed immediately.
+    CPUState cpu = {0};
+    int transferred = 0;
+    psx_cycle_count = 100;
+    memset(code + 4, 0, 4);
+    assert(web_run_block(&cpu, pc & 0x1fffff, jal, 0, 1, &transferred) == 1);
+    assert(transferred && cpu.pc == (target & 0x1fffff));
+    transferred = 0;
+    assert(web_run_block(&cpu, pc, jal, 0, 1, &transferred) == 1);
+    assert(transferred && cpu.pc == target);
+    uint32_t sequence[] = {0x24420001, jal + 1, 0x24420001};
+    memcpy(code, sequence, sizeof sequence);
+    transferred = 0;
+    assert(web_run_block(&cpu, pc, sequence[0], 0, 3, &transferred) == 2);
+    assert(transferred && cpu.pc == target + 4 && cpu.gpr[2] == 2 && cpu.gpr[31] == pc + 12);
+    // Before a partial execution, invalid target, store slot, overlay,
+    // cache miss or deadline, hand the entire pair to the main decoder.
+    CPUState before = cpu;
+    uint64_t cycles = psx_cycle_count;
+    transferred = 0;
+    assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred)); // slot is another JAL
+    uint32_t store = 0xad490008;
+    memcpy(code + 4, &store, 4);
+    assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred));
+    memset(code + 4, 0, 4);
+    overlay = 1;
+    assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred));
+    overlay = 0;
+    memset(callee, 0xff, 4);
+    assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred));
+    memcpy(callee, &jr, 4);
+    g_psx_icache_active = 1;
+    g_psx_icache_tv[(pc >> 2) & 1023] = pc;
+    g_psx_icache_tv[((pc >> 2) + 1) & 1023] = 0;
+    assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred));
+    g_psx_icache_active = 0;
+    psx_next_service_cycle = cycles + 2;
+    assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred));
+    assert(!transferred && cycles == psx_cycle_count && !memcmp(&before, &cpu, sizeof cpu));
+    puts("2,800 fused branch and call pairs, segment tags and fallbacks passed.");
+}
+
+static void check_narrow(void) {
+    const uint32_t pc = 0x8007d800;
+    CPUState cpu = {0};
+    cpu.write_half = psx_write_half;
+    cpu.write_byte = psx_write_byte;
+    cpu.gpr[10] = pc + 10;
+    cpu.gpr[9] = 0x2345ff80;
+    uint8_t *data = ram + ((pc + 8) & 0x1fffff);
+    memset(data, 0x77, 4);
+    psx_cycle_count = 100;
+    psx_next_service_cycle = 200;
+    g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+    assert(web_run_linear(&cpu, pc, 0xa549fffe, 0, 1)); // SH
+    assert(data[0] == 0x80 && data[1] == 0xff && data[2] == 0x77);
+    cpu.gpr[9] = 0x123456ab;
+    assert(web_run_linear(&cpu, pc, 0xa149fffe, 0, 1)); // SB
+    assert(data[0] == 0xab && data[1] == 0xff);
+    assert(web_run_linear(&cpu, pc, 0x8549fffe, 0, 1)); // LH
+    assert(cpu.gpr[9] == 0xffffffab && g_psx_cyc_batch);
+    assert(web_run_linear(&cpu, pc, 0x9549fffe, 0, 1)); // LHU
+    assert(cpu.gpr[9] == 0xffab && g_psx_cyc_batch);
+    uint64_t cycles = psx_cycle_count + g_psx_cyc_batch;
+    assert(web_run_linear(&cpu, pc, 0x8149ffff, 0, 1)); // LB
+    assert(cpu.gpr[9] == UINT32_MAX && !g_psx_cyc_batch && psx_cycle_count == cycles + 6);
+    assert(web_run_linear(&cpu, pc, 0x9149fffe, 0, 1)); // LBU
+    assert(cpu.gpr[9] == 0xab && !g_psx_cyc_batch);
+    cycles = psx_cycle_count;
+    CPUState before = cpu;
+    assert(!web_run_linear(&cpu, pc, 0x8549ffff, 0, 1));
+    assert(!web_run_linear(&cpu, pc, 0xa549ffff, 0, 1));
+    watch = 1;
+    assert(!web_run_linear(&cpu, pc, 0x8149ffff, 0, 1));
+    watch = 0;
+    bias = 1;
+    assert(!web_run_linear(&cpu, pc, 0xa549fffe, 0, 1));
+    bias = 0;
+    assert(cycles == psx_cycle_count && !memcmp(&before, &cpu, sizeof cpu));
+    puts("Narrow RAM access timing, signedness and fallback checks passed.");
 }
 
 int main(void) {
@@ -220,7 +364,7 @@ int main(void) {
         g_psx_cyc_batch = pending;
         unsigned limit = pending ? (room < 64 ? room : 64) : 0;
         g_psx_cyc_batch_limit = limit;
-        int handled = web_try_load(&cpu, addr, rs, rt);
+        int handled = web_try_load(&cpu, addr, rs, rt, 0x23);
         assert(handled == !(i & 8192));
         unsigned sum = g_psx_cyc_batch, end_limit = g_psx_cyc_batch_limit;
         g_psx_cyc_batch = pending;
@@ -241,18 +385,18 @@ int main(void) {
                          &psx_in_device_service, &g_psx_cyc_bb_defer};
     for (unsigned k = 0; k < sizeof load_gates / sizeof *load_gates; ++k) {
         *load_gates[k] = 1;
-        assert(!web_try_load(&cpu, 0x80100000, 1, 2));
+        assert(!web_try_load(&cpu, 0x80100000, 1, 2, 0x23));
         *load_gates[k] = 0;
     }
     g_ds_recording = 1;
-    assert(!web_try_load(&cpu, 0x80100000, 1, 2));
+    assert(!web_try_load(&cpu, 0x80100000, 1, 2, 0x23));
     g_ds_recording = 0;
     g_psx_load_delay = 0;
-    assert(!web_try_load(&cpu, 0x80100000, 1, 2));
+    assert(!web_try_load(&cpu, 0x80100000, 1, 2, 0x23));
     g_psx_load_delay = 1;
     uint32_t local = 0;
     g_psx_cyc_local_acc = &local;
-    assert(!web_try_load(&cpu, 0x80100000, 1, 2));
+    assert(!web_try_load(&cpu, 0x80100000, 1, 2, 0x23));
     g_psx_cyc_local_acc = NULL;
     assert(!local && !g_psx_cyc_batch && !g_psx_cyc_batch_limit &&
            psx_cycle_count == 100 && !memcmp(&cpu, &before, sizeof cpu));
@@ -327,5 +471,7 @@ int main(void) {
         }
     }
     check_runs();
+    check_pairs();
+    check_narrow();
     puts("86,016 integer operations, batch timing and fallback gates passed.");
 }

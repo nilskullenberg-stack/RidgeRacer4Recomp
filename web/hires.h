@@ -2,6 +2,18 @@
 // source is native VRAM, so mirror writes cannot affect later texture reads.
 #pragma once
 
+static inline int web_hd_offset(float u, float v, int mip) {
+    if (mip) return (((int)v & 255) << 8) | ((int)u & 255);
+    return (((int)(v*2) & 511) << 9) | ((int)(u*2) & 511);
+}
+
+// Reject before edge setup or HD page generation, in each target's own
+// coordinates so precise positions and the independent wide target survive.
+static inline int web_clipped(const RTarget *t, int x0,int y0,int x1,int y1,int x2,int y2) {
+    return max_i(x0,max_i(x1,x2)) <= t->cx1 || min_i(x0,min_i(x1,x2)) > t->cx2 ||
+           max_i(y0,max_i(y1,y2)) <= t->cy1 || min_i(y0,min_i(y1,y2)) > t->cy2;
+}
+
 // Compute the three fixed-point slopes once per triangle. The skipped
 // horizontal edges of flat-top and flat-bottom triangles have zero height.
 typedef struct {
@@ -154,25 +166,71 @@ static inline WebInt4 web_texels(WebInt4 u, WebInt4 v, uint16_t page, uint16_t c
     if (depth >= 2) return web_gather(g_vram, row | ((u + base) & 1023));
     WebInt4 column = depth ? u >> 1 : u >> 2;
     WebInt4 words = web_gather(g_vram, row | ((column + base) & 1023));
-    WebInt4 index = depth ? (words >> ((u & 1) << 3)) & 255
-                          : (words >> ((u & 3) << 2)) & 15;
+    // Wasm has a uniform shift only. Pick bytes and then nibbles with
+    // vector masks instead of extracting four separate shift counts.
+    WebInt4 high = (u & (depth ? 1 : 2)) != 0;
+    WebInt4 index = (WebInt4)wasm_v128_bitselect((v128_t)(words >> 8), (v128_t)words, (v128_t)high);
+    if (depth) index &= 255;
+    else {
+        index = (WebInt4)wasm_v128_bitselect((v128_t)(index >> 4), (v128_t)index,
+                                              (v128_t)((u & 1) != 0)) & 15;
+    }
     return web_gather(g_vram + ((cy & 511) << 10), (index + (int)cx) & 1023);
+}
+
+static inline WebInt4 web_blend_channel(WebInt4 bg, WebInt4 fg, int subtract) {
+    if (subtract) return (WebInt4)wasm_i32x4_max((v128_t)(bg - fg), wasm_i32x4_splat(0));
+    return web_channel(bg + fg);
+}
+
+static inline WebInt4 web_blend4(WebInt4 bg, WebInt4 fg, int mode) {
+    bg &= 32767;
+    if (!mode) return (bg & fg) + (((bg ^ fg) & 0x7bde) >> 1);
+    if (mode == 3) fg = (fg >> 2) & 0x1ce7;
+    return web_blend_channel(bg & 31, fg & 31, mode == 2)
+        | (web_blend_channel((bg >> 5) & 31, (fg >> 5) & 31, mode == 2) << 5)
+        | (web_blend_channel(bg >> 10, fg >> 10, mode == 2) << 10);
+}
+
+// The native renderer can also use four-lane stores if the entire span
+// is disjoint from the texture page and CLUT. Keep ordered scalar accesses
+// on overlap, dirty-row capture or HD cache tracking.
+static inline int web_span_safe(const RTarget *t, int y, int x, int end,
+                                int page, int cy) {
+    if (t->buf == g_hr) return 1;
+    if (t->buf != g_vram || GPU_VRAM_DIRTY_TRACKING_ON() || web_lod) return 0;
+    int depth = (page >> 7) & 3;
+    if (depth < 2 && y == (cy & 511)) return 0;
+    if ((y >> 8) != ((page >> 4) & 1)) return 1;
+    int base = (page & 15) << 6;
+    int limit = base + (64 << min_i(depth,2));
+    return limit <= 1024 && (end <= base || x >= limit);
 }
 
 // WebAssembly has no gather instruction. Interpolate coordinates in parallel,
 // fetch each palette/direct texel, then modulate and pack four lanes together.
-static inline int web_texture_span(const uint16_t *hd, uint16_t *line, int x, int end, int xa, int span,
+static inline int web_texture_span(const uint16_t *hd, int mip, uint16_t *line, int x, int end, int xa, int span,
                                    float ua, float va, float ub, float vb,
                                    uint16_t page, uint16_t cx, uint16_t cy, int raw,
-                                   float ra, float ga, float ba, float rb, float gb, float bb) {
+                                   float ra, float ga, float ba, float rb, float gb, float bb,
+                                   int perspective, float qa, float qb,
+                                   float uqa, float uqb, float vqa, float vqb) {
     const int neutral = raw || (ra == 16 && ga == 16 && ba == 16 &&
                                 rb == 16 && gb == 16 && bb == 16);
     for (; x+4 <= end; x += 4) {
         WebFloat4 t = web_span_fraction(x-xa, span);
         WebFloat4 fu = ua + (ub-ua)*t, fv = va + (vb-va)*t;
+        if (perspective) {
+            WebFloat4 q = qa + (qb-qa)*t;
+            // Same fallback, rounding and division as the scalar reference.
+            v128_t valid = (v128_t)(q > 1.0e-12f);
+            fu = (WebFloat4)wasm_v128_bitselect((v128_t)((uqa+(uqb-uqa)*t)/q), (v128_t)fu, valid);
+            fv = (WebFloat4)wasm_v128_bitselect((v128_t)((vqa+(vqb-vqa)*t)/q), (v128_t)fv, valid);
+        }
         WebInt4 tex;
         if (hd) {
-            WebInt4 offsets = ((web_trunc(fv*2) & 511) << 9) | (web_trunc(fu*2) & 511);
+            WebInt4 offsets = mip ? ((web_trunc(fv) & 255) << 8) | (web_trunc(fu) & 255)
+                                  : ((web_trunc(fv*2) & 511) << 9) | (web_trunc(fu*2) & 511);
             tex = web_gather(hd, offsets);
         } else {
             tex = web_texels(web_trunc(fu) & 255, web_trunc(fv) & 255, page, cx, cy);
@@ -186,10 +244,16 @@ static inline int web_texture_span(const uint16_t *hd, uint16_t *line, int x, in
                   | (web_channel((((tex >> 5) & 31) * g) >> 4) << 5)
                   | (web_channel((((tex >> 10) & 31) * b) >> 4) << 10);
         }
+        WebInt4 old = (WebInt4)wasm_u32x4_extend_low_u16x8(wasm_v128_load64_zero(line+x));
+        // STP controls blending independently for each nonzero texel.
+        if (g_semi_trans_enabled) {
+            WebInt4 mixed = web_blend4(old, pixel, g_semi_trans_mode);
+            pixel = (WebInt4)wasm_v128_bitselect((v128_t)mixed, (v128_t)pixel, (v128_t)(tex >= 32768));
+        }
         if (g_mask_set_bit) pixel |= 0x8000;
-        // A zero texel leaves the old destination (including its mask) intact.
-        v128_t old = wasm_u32x4_extend_low_u16x8(wasm_v128_load64_zero(line+x));
-        web_store4(line+x, (WebInt4)wasm_v128_bitselect(old, (v128_t)pixel, (v128_t)(tex == 0)));
+        WebInt4 keep = tex == 0;
+        if (g_mask_check_bit) keep |= old >= 32768;
+        web_store4(line+x, (WebInt4)wasm_v128_bitselect((v128_t)old, (v128_t)pixel, (v128_t)keep));
     }
     return x;
 }

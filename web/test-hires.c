@@ -59,6 +59,17 @@ static void compare(int s) {
         sw_draw_textured_triangle(8,10,7,10,119,10,118,10,8,80,7,80,0,0,0x100);
         sw_draw_textured_triangle(-5,90,0,0,146,90,151,0,19,155,24,65,0,0,0x19f);
     }
+    // Mixed transparent, STP and masked lanes. Force perspective and affine
+    // interpolation through every blend mode, including clipped SIMD tails.
+    for (int i=0; i<32; ++i) {
+        sw_set_mask_bits(i&1, (i>>2)&1);
+        sw_set_semi_transparency(!(i&16), i&3);
+        sw_set_perspective_triangle(i&8, 1, .3f, .7f);
+        sw_draw_shaded_textured_triangle(30,20,0,254,0x401040,140,35,220,35,0xf03183,
+            -14,75,12,80,0x883020,624,490,8|((i%3)<<7),0);
+        sw_set_perspective_triangle(i&8, 1, .7f, .3f);
+        sw_draw_textured_triangle(133,10,113,10,145,40,42,10,9,39,20,99,624,490,8);
+    }
     sw_set_mask_bits(0,0);
     sw_copy_rect(70,30,77,30,163,45);  // horizontal overlap
     sw_copy_rect(2,509,16,510,68,6);    // vertical overlap and wrap
@@ -126,8 +137,11 @@ int main(void) {
         input[i] = i%9 ? (uint16_t)((i*33504491u)>>8) : 0;
     sw_renderer_init(pixels);
     for (int s = 2; s <= 4; ++s) compare(s);
-    sw_renderer_init(pixels);
+    // Disabling rewind tracking also permits native SIMD on disjoint spans.
+    // Repeat the same self-sampling, clipping and palette overlap tests.
     g_psx_vram_dirty_tracking = 0;
+    compare(2);
+    sw_renderer_init(pixels);
     for (int s = 2; s <= 4; ++s) {
         sw_renderer_set_scale(s);
         sw_vram_transfer_in(0, 0, 1024, 512, input);
@@ -148,6 +162,20 @@ int main(void) {
                 1000.0*(clock()-start)/(80*CLOCKS_PER_SEC));
         printf("%dx sprite %08x\n",s,digest(g_hr,(size_t)g_hr_w*g_hr_h*2));
         sw_set_draw_area(0, 0, 1023, 511);
+        for (int i = -8; i < 48; ++i) {
+            if (i == 0) start = clock();
+            sw_set_semi_transparency(1,i&3);
+            sw_set_mask_bits(i&1, (i>>2)&1);
+            sw_set_perspective_triangle(i&8,1,0.6f,0.8f);
+            sw_draw_shaded_textured_triangle(0,0,0,0,0x401040,320,0,255,0,0xf03183,
+                0,240,0,255,0x883020,624,490,8|((i%3)<<7),0);
+        }
+        fprintf(stderr, "%dx blended triangle %.3f ms/frame\n", s,
+                1000.0*(clock()-start)/(48*CLOCKS_PER_SEC));
+        printf("%dx blended %08x\n",s,digest(g_hr,(size_t)g_hr_w*g_hr_h*2));
+        sw_set_semi_transparency(0,0);
+        sw_set_mask_bits(0,0);
+        sw_set_perspective_triangle(0,1,1,1);
     }
     sw_renderer_set_scale(1);
     return 0;

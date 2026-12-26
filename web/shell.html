@@ -134,7 +134,7 @@ h3 { margin:25px 0 6px; color:var(--gold) }
 .presets { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; margin:16px 0 12px }
 .presets button { text-align:left; padding:12px 10px }
 .presets small { display:block; font-size:12px; font-weight:450; margin-top:4px; color:var(--muted) }
-#standardPresets:has(.hdPreset:not([hidden])) { grid-template-columns:repeat(3,1fr) }
+.presets:has(.hdPreset:not([hidden])) { grid-template-columns:repeat(3,1fr) }
 #standardPresets button { padding:16px 12px; font-size:15px }
 .presets button[aria-pressed=true] { background:var(--gold); color:var(--ink) }
 .presets button[aria-pressed=true] small { color:inherit }
@@ -199,7 +199,7 @@ main:fullscreen #quick { display:block }
   #panel { padding:0 12px 16px }
   #panel > nav { padding-top:12px }
   #panel nav button { padding:7px 6px }
-  .presets, #standardPresets:has(.hdPreset:not([hidden])) { grid-template-columns:repeat(2,1fr) }
+  .presets, .presets:has(.hdPreset:not([hidden])) { grid-template-columns:repeat(2,1fr) }
   .presets button { padding:8px; font-size:13px }
   .monitor { flex-wrap:wrap }
   #pickArea b { font-size:12px }
@@ -273,6 +273,7 @@ main:fullscreen #quick { display:block }
     </div>
     <footer>
       <div class="privacy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>Disc files stay on this device</div>
+      <a id="memoryMode" style="font-weight:700;color:inherit" href="?worker=1" title="Stream disc sectors on a dedicated CPU worker">Low-memory mode ↗</a>
       <div class="photoBar">
         <button id="changeCover"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg> Switch cover</button>
         <label class="import"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>Add photo<input id="importPhoto" type="file" accept="image/png,image/jpeg,image/webp"></label>
@@ -297,12 +298,14 @@ main:fullscreen #quick { display:block }
 <section id="videoPage" hidden>
 <span id="presetStatus"></span><strong>Presets</strong>
 <div id="standardPresets" class="presets" role="group" aria-label="Graphics presets">
+<button id="automatic">Automatic<small>Adaptive · 1–3×</small></button>
+<button id="battery">Battery Saver<small>1× · 30 Hz display</small></button>
 <button id="performance">Performance<small>1× · Smooth</small></button>
 <button id="hd">Balanced<small>2× · Retina fit</small></button>
-<button id="ultra" data-scale="3" class="v2">Ultra<small>3× · Retina fit</small></button>
-<button id="maximum" data-scale="4" class="v2">Maximum<small>4× · Retina fit</small></button>
-<button id="ultraHD" class="hdPreset" data-base="ultra" data-lod="2" hidden>Ultra HD<small>3× · Extended LOD</small></button>
-<button id="maximumHD" class="hdPreset" data-base="maximum" data-lod="3" hidden>Maximum HD<small>4× · Full texture LOD</small></button>
+<button id="retina">Retina<small>2× → 4× GPU</small></button>
+<button id="retinaPlus">Retina Plus<small>3× → 4× GPU</small></button>
+<button id="ultra" data-scale="3" class="v2">High<small>3× · Retina fit</small></button>
+<button id="maximum" data-scale="4" class="v2">Ultra<small>4× · Retina fit</small></button>
 </div>
 <div class="monitor">
 <div><div id="videoNote" role="status"></div>
@@ -311,28 +314,47 @@ main:fullscreen #quick { display:block }
 </div>
 <div id="adaptiveBox" hidden>
 <label><input id="autoScale" type="checkbox"> Adaptive resolution <small id="autoStatus"></small></label>
-<p>Let Ultra and Maximum step down to 2× during sustained slowdowns. The selected preset sets the ceiling. Movies keep their original detail.</p>
+<p>Reduce effects and resolution during slowdowns. The selected preset sets the ceiling. Movies keep their original detail.</p>
 </div>
 <div id="benchmark" hidden>
 <strong>Race benchmark</strong>
-<p>Drive on the same track for about 25 seconds. The test tries 1× through 4× and stops early below 80% speed. Opening a menu ends the test.</p>
+<p>Test 1× through 4× on the same track. Allow about 25 seconds for a quick test or a minute for an extended test. Opening a menu ends the test.</p>
 <b id="testResult" role="status"></b><pre id="testRows"></pre>
 <button id="calibrate" disabled>Test resolution</button>
 <button id="applyTest" hidden></button><button id="exportTest" hidden>Download report</button>
 </div>
 <details id="advancedVideo">
 <summary>Advanced</summary>
+<section id="sceneProfiles" hidden>
+<h3>My graphics profiles</h3>
+<label>Scene<select id="scene">
+<option value="race">Races</option><option value="menu">Menus</option><option value="movie">Movies</option>
+</select></label>
+<button id="rememberScene">Save current look</button>
+<button id="recallScene" disabled>Apply saved look</button>
+<p id="sceneStatus" role="status">Switch manually. Audio and controls stay the same.</p>
+</section>
 <h3>More presets</h3>
 <div class="presets" role="group" aria-label="More graphics presets">
 <button id="classic">Pixel sharp<small>1× · Nearest</small></button>
 <button id="crisp">Crisp<small>1× · Retina fit</small></button>
 <button id="quality">High detail<small>2× · Bilinear</small></button>
 <button id="cinema" class="v2">Cinema<small>3× · Bilinear</small></button>
+<button id="ultraHD" class="hdPreset" data-base="ultra" data-lod="2" hidden>Ultra HD<small>3× · Extended LOD</small></button>
+<button id="maximumHD" class="hdPreset" data-base="maximum" data-lod="3" hidden>Maximum HD<small>4× · Full texture LOD</small></button>
 </div>
+<section id="postprocess"><h3>Display processing</h3>
+<label>Upscaler<select id="upscale"><option value="off">Standard</option><option value="webgl2">WebGL 2</option><option value="webgpu">WebGPU · experimental</option></select></label>
+<label>Output scale<select id="outputScale"><option>1.5</option><option>2</option><option>2.5</option><option>3</option><option>4</option></select></label>
+<label>Sharpen<input id="sharpen" type="range" min="0" max="100" value="35"><output id="sharpValue"></output></label>
+<label><input type="checkbox" id="gpuAA"> Smooth edges</label>
+<label><input type="checkbox" id="gpuDither"> Fine dithering</label>
+<p id="gpuStatus">Output scale sets the minimum display size. Increasing the internal scale renders more detail in 3D scenes.</p>
+</section>
 <h3>3D resolution</h3>
 <label>Internal scale<select id="scale">
 <option value="1">1× · Native</option><option value="2">2× · Balanced</option>
-<option value="3">3× · Ultra</option><option value="4">4× · Maximum</option>
+<option value="3">3× · High</option><option value="4">4× · Ultra</option>
 </select></label>
 <p><b id="cost" class="v2"></b> Try Balanced for sharper cars and track edges. Movies and original textures keep their source detail.</p>
 <label><input id="textures" type="checkbox"> Bilinear texture filtering</label>
@@ -432,6 +454,10 @@ var Module = {
       if (idle >= 0) details += '\nIdle skip ' + Math.round(idle) + ' cycles/frame';
     }
     if (stall) details += '\nMovie assist +' + stall + ' cycles/instruction';
+    if (Module.reusedFrames) details += "\nIdentical frames reused " + Module.reusedFrames;
+    if (Module.frameSummary) details += '\n' + Module.frameSummary;
+    if (Module.discCache) details += '\nStreaming · ' + (Module.discCache.cached / 1048576).toFixed(1) + ' MiB';
+    if (Module.audioBackend) details += '\nAudio · ' + Module.audioBackend;
     return info ? details + '\n' + info : details;
   }
   function updateMeter() {
@@ -478,8 +504,21 @@ var Module = {
     const source = Module['sourceSize'];
     if (source && source[0]) {
       const [w, h, factor, movie] = source;
+      const outputState = Module.presenter?.status();
+      const gpu = outputState && outputState.backend !== 'sdl';
+      const target = gpu ? outputState : canvas;
       info = (movie ? 'Movie · native' : 'Frame · ' + factor + '×') +
-        ' · ' + w + '×' + h + ' → canvas ' + canvas.width + '×' + canvas.height;
+        ' · ' + w + '×' + h + ' → ' + (gpu ? outputState.backend.toUpperCase() : 'canvas') +
+        ' ' + target.width + '×' + target.height;
+      const requested = document.getElementById('upscale').value;
+      const status = document.getElementById('gpuStatus');
+      if (!Module.cpuWorker && Module.presenter && requested !== 'off') {
+        const description = movie ? 'Movies use native detail and standard output.'
+          : Module.compareNative ? 'Comparison uses standard output.'
+          : gpu ? info + (requested !== outputState.backend ? ' · Fallback' : '')
+          : 'GPU output inactive. Using standard output.';
+        if (status.textContent !== description) status.textContent = description;
+      }
       const output = document.getElementById('sourceInfo');
       if (output.textContent !== info) output.textContent = info;
     }
@@ -500,7 +539,7 @@ var Module = {
     } else if (meter.textContent) {
       meter.textContent = '';
     }
-    return testing ? 0 : Number(adjustPresentation(speed, work, draw, wait, skipped));
+    return testing ? 0 : Module.battery ? 2 : Number(adjustPresentation(speed, work, draw, wait, skipped));
   };
   const canvas = Module.canvas;
   const stage = document.getElementById('stage');
@@ -710,7 +749,7 @@ if (!document.querySelector('#runtime script')) {
     capture.disabled = true;
     status.textContent = 'Waiting for the next frame…';
     try {
-      stream = Module.canvas.captureStream(0);
+      stream = (Module.presenter?.captureCanvas() || Module.canvas).captureStream(0);
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
@@ -772,6 +811,11 @@ if (!document.querySelector('#runtime script')) {
   get('panel').addEventListener('close', () => { get('advancedVideo').open = false; });
   function supportLegacyBuild() {
     if (Module.videoFlags === undefined) return;
+    if (!Module.web36) {
+      for (const id of ['automatic','battery','retina','retinaPlus']) get(id).hidden = true;
+      for (const el of get('postprocess').querySelectorAll('input,select')) el.disabled = true;
+      get('gpuStatus').textContent = 'Use the disc player or rebuild to enable GPU output.';
+    }
     syncPresets();
     if (Module['liveVideo']) return;
     get('videoPage').classList.add('legacy');

@@ -7,14 +7,14 @@ uint32_t g_dirty_ram_exec_page_bitmap[DIRTY_RAM_BITMAP_WORDS];
 void (*g_overlay_flush_pending_cycles)(void);
 static void flush(void) { assert(0); }
 uint32_t g_debug_last_store_pc, g_dma_initiator_pc;
-int g_dma_exec_depth;
-static unsigned traced, captured;
+int g_dma_exec_depth, g_ram_read_watch_active;
+static unsigned traced, captured, expected_width, expected_addr, expected_value;
 void parity_trace_note_write(uint32_t addr, uint32_t width, uint32_t pc) {
-    assert(addr == 0x10000 && width == 4 && pc == 0x80020000);
+    assert(addr == expected_addr && width == expected_width && pc == 0x80020000);
     ++traced;
 }
 int card_data_writes_check(uint32_t addr, uint32_t value, uint8_t width) {
-    assert(addr == 0x10000 && value == 0xabcdef01 && width == 4);
+    assert(addr == expected_addr && value == expected_value && width == expected_width);
     ++captured;
     return 0;
 }
@@ -46,8 +46,28 @@ int main(void) {
     g_dirty_ram_exec_page_bitmap[0] = 0;
     assert(web_plain_store_allowed(addr));
     g_debug_last_store_pc = 0x80020000;
-    web_plain_store(addr, 0xabcdef01);
+    expected_width = 4;
+    expected_addr = 0x10000;
+    expected_value = 0xabcdef01;
+    web_plain_store(addr, 0xabcdef01, 4);
     assert(g_guest_store_count == 1 && traced == 1 && captured == 1);
     assert(read_ram_word(0x10000) == 0xabcdef01);
+    expected_width = 2;
+    expected_addr += 2;
+    expected_value = 0x4321;
+    web_plain_store(addr + 2, 0x12344321, 2);
+    assert(read_ram_word(0x10000) == 0x4321ef01);
+    expected_width = 1;
+    expected_addr++;
+    expected_value = 0x76;
+    web_plain_store(addr + 3, 0x12345676, 1);
+    assert(read_ram_word(0x10000) == 0x7621ef01);
+    assert(g_guest_store_count == 3 && traced == 3 && captured == 3);
+    assert(web_plain_byte_allowed());
+    ++g_dma_exec_depth;
+    assert(!web_plain_byte_allowed());
+    --g_dma_exec_depth;
+    g_ram_read_watch_active = 1;
+    assert(!web_plain_byte_allowed());
     puts("RAM mirror, observer and write barrier checks passed.");
 }

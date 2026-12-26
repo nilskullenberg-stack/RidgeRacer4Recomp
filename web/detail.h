@@ -7,20 +7,63 @@
 typedef struct {
     uint16_t page, cx, cy;
     unsigned frame;
-    uint16_t words[128*256], palette[256], hd[512*512];
+    int mip_ready;
+    uint16_t words[128*256], palette[256], hd[512*512], mip[256*256];
 } WebPage;
 
-static WebPage *web_pages;
-static unsigned web_frame, web_lod, web_budget;
-enum { WEB_PAGES = 12 };
+// Up to 24 independent allocations (~16.6 MiB in total). Keep a bit per
+// slot for each 64-word run in VRAM. Writes flag only overlapping pages
+// and palettes. A hit still verifies the source before spending decode
+// budget, since drawing to an adjacent CLUT or reuploading is common.
+enum { WEB_PAGES = 24, WEB_IDLE_FRAMES = 180 };
+static WebPage *web_pages[WEB_PAGES];
+static uint32_t web_watch[512][16], web_changed;
+static unsigned web_frame, web_lod, web_budget, web_resident;
+
+static void web_watch_page(int i, int enable) {
+    WebPage *p = web_pages[i];
+    uint32_t bit = 1u << i, value = enable ? bit : 0;
+    int wide = (p->page & 128) != 0;
+    int y = (p->page & 16)*16, x = p->page & 15;
+    for (int row = y; row < y+256; ++row)
+        for (int col = x; col <= x+wide; ++col)
+            web_watch[row][col] = (web_watch[row][col] & ~bit) | value;
+    int last = (p->cx + (wide ? 255 : 15)) >> 6;
+    for (int col = p->cx >> 6; col <= last; ++col)
+        web_watch[p->cy][col] = (web_watch[p->cy][col] & ~bit) | value;
+    web_changed &= ~bit;
+}
+
+static inline void web_touch(int x, int y) {
+    if (web_resident) web_changed |= web_watch[y][x >> 6];
+}
+
+// Also called by GP0 before a command can sample a partially overwritten page.
+void web_detail_write(int x, int y, int w, int h) {
+    if (!web_resident || w <= 0 || h <= 0) return;
+    if (w >= 1024 && h >= 512) { web_changed = UINT32_MAX; return; }
+    int count = min_i(16, ((x & 63) + min_i(w,1024) + 63) >> 6);
+    for (int row = 0; row < min_i(h,512); ++row)
+        for (int i = 0; i < count; ++i)
+            web_changed |= web_watch[(y+row)&511][(((x&1023)>>6)+i)&15];
+}
 
 void web_detail_frame(unsigned lod, int reload) {
     web_lod = lod;
     web_budget = 2; // Bound generation spikes after scene changes.
     if (!lod || reload || ++web_frame == 0) {
-        free(web_pages);
-        web_pages = NULL;
         web_frame = 1;
+        reload = 1;
+    }
+    if (!web_resident) return;
+    for (int i = 0; i < WEB_PAGES; ++i) {
+        WebPage *p = web_pages[i];
+        if (p && (reload || web_frame-p->frame >= WEB_IDLE_FRAMES)) {
+            web_watch_page(i, 0);
+            free(p);
+            web_pages[i] = NULL;
+            --web_resident;
+        }
     }
 }
 
@@ -120,59 +163,91 @@ static inline int web_page_equal(const uint16_t *words, const uint16_t *base, in
     return 1;
 }
 
-// Projected area per source texel is a distance proxy when the PSX submits
-// affine polygons without depth. Test in native pixels so scale changes do
-// not move the LOD threshold.
+// Scale2x and imported pages preserve the original cutout and STP bit
+// across all four subpixels. Filter inside one original texel only, so
+// packed sprites never bleed and a visible near-black stays visible.
+static const uint16_t *web_level(WebPage *p, int mip) {
+    if (!mip) return p->hd;
+    if (!p->mip_ready) {
+        for (int i = 0; i < 65536; ++i) {
+            const uint16_t *q = p->hd + (i >> 8)*1024 + (i & 255)*2;
+            unsigned a=q[0], b=q[1], c=q[512], d=q[513];
+            unsigned rb = ((a&0x7c1f)+(b&0x7c1f)+(c&0x7c1f)+(d&0x7c1f)+0x802) >> 2;
+            unsigned g = ((a&992)+(b&992)+(c&992)+(d&992)+64) >> 2;
+            unsigned color = (a & 32768) | (rb & 0x7c1f) | (g & 992);
+            p->mip[i] = color ? color : a;
+        }
+        p->mip_ready = 1;
+    }
+    return p->mip;
+}
+
+// Projected area per source texel is a distance proxy when the PSX
+// submits affine polygons without depth. Use native area for visibility,
+// actual render area for the nearest mip level (1x or 2x).
 static const uint16_t *web_detail(const RTarget *t, int page, int cx, int cy,
         int x0,int y0,int x1,int y1,int x2,int y2,
-        int u0,int v0,int u1,int v1,int u2,int v2) {
+        int u0,int v0,int u1,int v1,int u2,int v2, int *mip) {
+    *mip = 0;
     if (!web_lod || t->buf != g_hr || g_texture_filter || g_tw_mask_x || g_tw_mask_y ||
         (page & 256) || cy >= 512) return NULL;
     int width = page & 128 ? 128 : 64, colors = width == 128 ? 256 : 16;
     int x = (page & 15)*64, y = (page & 16)*16;
     if (x+width>1024 || cx+colors>1024) return NULL;
-    if (web_lod < 3) {
-        double area = fabs((double)(x1-x0)*(y2-y0) - (double)(x2-x0)*(y1-y0));
-        int uv = abs((u1-u0)*(v2-v0)-(u2-u0)*(v1-v0));
-        if (area*(web_lod == 1 ? 1 : 4) < (double)uv*t->s*t->s) return NULL;
-    }
-    if (!web_pages) {
-        // Initialize only metadata. A page becomes valid after the full decode.
-        web_pages = malloc(WEB_PAGES*sizeof(WebPage));
-        if (!web_pages) return NULL;
-        for (int i=0; i<WEB_PAGES; ++i) web_pages[i].frame = 0;
-    }
+    double area = fabs((double)(x1-x0)*(y2-y0) - (double)(x2-x0)*(y1-y0));
+    double uv = fabs((double)(u1-u0)*(v2-v0)-(double)(u2-u0)*(v1-v0));
+    if (web_lod < 3 && area*(web_lod == 1 ? 1 : 4) < uv*t->s*t->s) return NULL;
     page &= 159;
-    WebPage *slot = NULL;
+    int slot = -1;
     const uint16_t *palette = g_vram + cy*1024+cx;
     const uint16_t *base = g_vram + y*1024+x;
     for (int i=0; i<WEB_PAGES; ++i) {
-        WebPage *p = web_pages+i;
-        if (p->frame && p->page==page && p->cx==cx && p->cy==cy) {
-            if (p->frame == web_frame) return p->hd;
-            if (!memcmp(p->palette,palette,colors*2)) {
-                if (web_page_equal(p->words, base, width)) {
-                    p->frame = web_frame;
-                    return p->hd;
+        WebPage *p = web_pages[i];
+        if (!p) { slot = i; continue; }
+        if (p->page==page && p->cx==cx && p->cy==cy) {
+            if (web_changed & (1u << i)) {
+                if (memcmp(p->palette,palette,colors*2) || !web_page_equal(p->words, base, width)) {
+                    slot = i;
+                    if (!web_budget) {
+                        // Invalidate now. Subsequent triangles this frame must
+                        // neither recompare this page nor reuse stale artwork.
+                        web_watch_page(i, 0);
+                        free(p);
+                        web_pages[i] = NULL;
+                        --web_resident;
+                        return NULL;
+                    }
+                    break;
                 }
+                web_changed &= ~(1u << i);
             }
-            // A stale page must not trigger 256 row checks per triangle
-            // when the two new pages for this frame have already been built.
-            p->frame = 0;
-            slot = p;
-            break;
+            p->frame = web_frame;
+            *mip = area < uv*2;
+            return web_level(p, *mip);
         }
-        if (!slot || p->frame < slot->frame) slot = p;
+        if (p->frame != web_frame && (slot < 0 ||
+            (web_pages[slot] && p->frame < web_pages[slot]->frame))) slot = i;
     }
-    if (!web_budget || slot->frame == web_frame) return NULL;
+    if (!web_budget || slot < 0) return NULL;
+    WebPage *p = web_pages[slot];
+    if (p) web_watch_page(slot, 0);
+    else {
+        p = malloc(sizeof(*p));
+        if (!p) return NULL;
+        web_pages[slot] = p;
+        ++web_resident;
+    }
     --web_budget;
-    slot->page = page;
-    slot->cx = cx;
-    slot->cy = cy;
-    slot->frame = web_frame;
-    memcpy(slot->palette,palette,colors*2);
+    p->page = page;
+    p->cx = cx;
+    p->cy = cy;
+    p->frame = web_frame;
+    p->mip_ready = 0;
+    memcpy(p->palette,palette,colors*2);
     for (int row=0; row<256; ++row)
-        memcpy(slot->words+row*width,base+row*1024,width*2);
-    web_build_page(slot,width);
-    return slot->hd;
+        memcpy(p->words+row*width,base+row*1024,width*2);
+    web_watch_page(slot, 1);
+    web_build_page(p,width);
+    *mip = area < uv*2;
+    return web_level(p, *mip);
 }

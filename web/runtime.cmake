@@ -2,13 +2,14 @@
 # patch changes, and fail if the pinned runtime no longer matches.
 find_program(PSX_PATCH patch REQUIRED)
 set(web_runtime "${CMAKE_CURRENT_BINARY_DIR}/web-runtime")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/present-cache.h" "${web_runtime}/src/present-cache.h" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/interp-alu.h" "${web_runtime}/src/interp-alu.h" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/hires.h" "${web_runtime}/src/hires.h" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/detail.h" "${web_runtime}/src/detail.h" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/stretch.h" "${web_runtime}/src/stretch.h" COPYONLY)
 set(web_patch "${CMAKE_CURRENT_LIST_DIR}/runtime.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${web_patch}")
-set(web_sources psx_cycles.c main.cpp interrupts.c memory.c gpu.c gpu_sw_renderer.c dirty_ram_interp.c mdec.c frame_pacing.c host_time.c crash_trace.c
+set(web_sources spu.c cdrom.c gte.cpp psx_cycles.c main.cpp interrupts.c memory.c gpu.c gpu_sw_renderer.c dirty_ram_interp.c mdec.c frame_pacing.c host_time.c crash_trace.c
     debug_server.c overlay_capture.c gpu_gl_renderer.c)
 configure_file("${PSXRECOMP_ROOT}/runtime/runtime.cmake"
                "${web_runtime}/runtime.cmake" COPYONLY)
