@@ -49,3 +49,23 @@ python3 web/test-offline.py STAGE
 python3 web/test-disc-only.py STAGE --benchmark quads --scale 4
 em++ -O3 -msimd128 web/test-present-cache.cpp -o /tmp/cache.js && node /tmp/cache.js
 ```
+
+## Release comparison
+
+These are single paired runs on a two-CPU Linux cloud instance using
+headless Chromium with software graphics. Web 3.6 ran first in each pair.
+The test discards two reporting intervals and takes the median of six more.
+The same guest instruction counts were observed within rounding.
+
+| Synthetic workload | Web 3.5 speed | Web 3.6 speed | 3.5 work / draw (ms) | 3.6 work / draw (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Textured quads at 4× | 42.7% | 71.2% | 13.2 / 5.4 | 17.3 / 2.4 |
+| Calls and returns at 1× | 33.1% | 86.3% | 37.2 / 1.6 | 16.7 / 0.3 |
+
+The 4× workload reported 86.9 ms of audio gaps across six windows on 3.5
+and 23.2 ms on 3.6. Median queue depth increased from 10 to 192 ms.
+This tradeoff can add audible delay. The 4× work component increased,
+while presentation and wait time fell. Both workloads leave much of the
+image unchanged. They favor duplicate-frame reuse. Earlier development
+runs varied considerably, even reversing the order of the call results.
+These tests do not establish a CPU-only speedup or predict race FPS on Macs.
