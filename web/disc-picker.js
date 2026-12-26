@@ -735,24 +735,27 @@ function showDiscPicker(retry, ready) {
       if (load) {
         return finishState('Loaded slot ' + (i + 1) + '.', true);
       }
-      const failed = () => {
-        releaseSnapshot(i);
-        finishState('Could not store the save. Check available browser storage.');
-      };
+      const failed = () => finishState('Could not store the save. Check available browser storage.');
+      let bytes, tx;
       try {
-        let bytes = FS.readFile(paths[i]);
+        // readFile owns the returned bytes. Drop the temporary runtime
+        // file before compression and avoid a second full-size Blob copy.
+        try { bytes = FS.readFile(paths[i]); }
+        finally { releaseSnapshot(i); }
+        if (!bytes?.length) return failed();
         if (bytes.length > 65536 && typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined') {
           try {
-            const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+            const stream = new ReadableStream({
+              start(controller) { controller.enqueue(bytes); controller.close(); }
+            }).pipeThrough(new CompressionStream('gzip'));
             const gzip = await new Response(stream).blob();
             if (gzip.size < bytes.length) bytes = {gzip};
           } catch { /* Keep the original snapshot on compression failure. */ }
         }
         const now = Date.now();
-        const tx = database.transaction(['data', 'dates'], 'readwrite');
+        tx = database.transaction(['data', 'dates'], 'readwrite');
         tx.onabort = failed;
         tx.oncomplete = () => {
-          releaseSnapshot(i);
           dates[i] = now;
           previews[i] = busy.preview;
           finishState('Saved slot ' + (i + 1) + ' on this device.');
@@ -762,7 +765,12 @@ function showDiscPicker(retry, ready) {
         const key = 'preview:' + paths[i];
         if (busy.preview) tx.objectStore('dates').put({date: now, src: busy.preview}, key);
         else tx.objectStore('dates').delete(key);
-      } catch { failed(); }
+      } catch {
+        // A synchronous put failure can leave earlier writes queued.
+        // Roll back bytes, date and preview together before unlocking the UI.
+        if (tx) tx.abort();
+        else failed();
+      }
     }
   };
   panel.onclose = () => {

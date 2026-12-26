@@ -173,3 +173,65 @@ reads. This saves about 0.32 microseconds per read. The larger gain for
 movies comes from the interpreter change. The browser streaming test also
 checked reads spanning pages, two tracks, EOF, eviction, the 4 MiB cap,
 and save/load on both the worklet and SDL paths.
+
+## Web 3.6.3 · Audio output and save states
+
+### Audio thread
+
+The AudioWorklet can now convert a contiguous stereo block directly
+when gain is full and at least 128 frames will remain in the output
+ring. Fade-in, fade-out, starvation and wraparound use the original
+gain rule. Contiguous writes no longer create a temporary typed array view.
+
+Run the processor comparison from the repository root with Node.
+
+```sh
+git show v3.6.2:web/audio.js > /tmp/audio362.js
+node web/test-sink.js /tmp/audio362.js
+```
+
+The test checks every sample in 4,096 callbacks against a reference FIFO.
+It varies callback sizes, crosses the ring boundary, overflows, drains and
+refills it, and checks queue reports. The optional timing run alternates
+processors and reports the median of nine batches after three warm-ups.
+Each batch feeds 2,048 stereo packets and renders 32,768 callbacks of 128
+frames. Two Linux Node 24 runs took 40.43 and 34.21 ms with 3.6.2, then
+25.50 and 23.21 ms with the new code. The saving was under half a
+microsecond per callback. This isolates sample handling and excludes
+thread scheduling, port transfers, device latency and game execution.
+It cannot compensate for sustained CPU slowdowns.
+
+### Slot storage
+
+Both player modes release temporary snapshots before compression. A stream
+feeds the existing bytes to gzip without first copying them into an input
+Blob. Compression is optional and retains the existing on-disk format.
+The browser panel test checks a compressed 1 MiB round trip and rejects
+empty replacements. It also forces a metadata write to throw after
+queuing the replacement bytes, then reloads and checks the previous
+snapshot and its preview. The transaction explicitly aborts on that error.
+
+### Interpreter experiment held back
+
+I tested following short calls and returns for up to 32 guest instructions
+per run. The prototype passed 4,096 timing, return and interrupt cases.
+I removed it from the release because it produced inconsistent speed
+results and more missing audio in both call tests and both branch tests.
+
+Each row compares a Web 3.6.2 run to the prototype in Linux Chromium at
+1×. Runs used synthetic programs with six measured intervals after two
+warm-ups. The second comparisons ran the prototype first. The memory
+test had only one comparison. Missing audio is the sum across the six
+reports. CPU time uses the browser's thread counter per emulated tick.
+
+| Test | 3.6.2 FPS | Trial FPS | 3.6.2 CPU ms | Trial CPU ms | 3.6.2 missing ms | Trial missing ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Calls | 30.28 | 24.92 | 31.11 | 34.99 | 55 | 241 |
+| Calls, reversed | 29.63 | 33.19 | 31.99 | 28.74 | 87 | 160 |
+| Branches | 27.35 | 26.33 | 35.74 | 34.27 | 116 | 235 |
+| Branches, reversed | 26.59 | 26.72 | 35.72 | 35.11 | 241 | 498 |
+| Memory | 59.95 | 32.52 | 11.42 | 17.74 | 6 | 0 |
+
+Guest instruction counts stayed within the existing tolerances. Host load
+varied, so these measurements do not establish how much of the difference
+was caused by the prototype. Web 3.6.3 uses the unchanged 3.6.2 Wasm file.

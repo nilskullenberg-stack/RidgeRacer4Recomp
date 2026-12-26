@@ -427,6 +427,20 @@ def check_panel(page):
     assert page.evaluate("Module.states.take()") == 1
     page.evaluate("Module.states.complete(0, 0, 0)")
     assert "failed" in page.locator("#result").inner_text()
+    # Reject the date after the replacement bytes were queued. The original
+    # snapshot and preview must still match on reopening the database.
+    save.click()
+    assert page.evaluate("Module.states.take()") == 1
+    page.evaluate("""() => {
+        FS.readFile = () => new Uint8Array([9,8,7]);
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function(...args) {
+            if (this.name === 'dates') throw Error('simulated metadata failure');
+            return put.apply(this, args);
+        };
+        return Module.states.complete(0, 0, 1);
+    }""")
+    page.wait_for_function("document.querySelector('#result').textContent.startsWith('Could not store')")
     page.reload()
     start_runtime(page)
     assert row.locator("img").get_attribute("src").startswith("data:image/jpeg;base64,")
@@ -437,6 +451,48 @@ def check_panel(page):
     page.evaluate("Module.states.complete(1, 0, 1)")
     assert page.evaluate("window.released") == "/openbios/slot0"
     assert "Loaded" in page.locator("#result").inner_text()
+
+    # Check the large-state path and verify the temporary file is gone
+    # by the time compression starts. A missing replacement cannot clobber it.
+    save.click()
+    assert page.evaluate("Module.states.take()") == 1
+    page.evaluate("""() => {
+        window.released = null;
+        FS.readFile = () => new Uint8Array(1048576).fill(37);
+        const Original = CompressionStream;
+        window.CompressionStream = class extends Original {
+            constructor(format) {
+                super(format);
+                window.releasedBeforeCompression = window.released;
+            }
+        };
+        return Module.states.complete(0, 0, 1);
+    }""")
+    page.wait_for_function("document.querySelector('#result').textContent.startsWith('Saved')")
+    assert page.evaluate("window.releasedBeforeCompression") == "/openbios/slot0"
+    assert page.evaluate("""() => new Promise((resolve, reject) => {
+        const db = indexedDB.open('r4.states', 1);
+        db.onerror = reject;
+        db.onsuccess = () => {
+            const read = db.result.transaction('data').objectStore('data').get('/openbios/slot0');
+            read.onerror = reject;
+            read.onsuccess = () => resolve(read.result.gzip?.size < 1048576);
+            db.result.close();
+        };
+    })""")
+    save.click()
+    assert page.evaluate("Module.states.take()") == 1
+    page.evaluate("() => { FS.readFile = () => new Uint8Array(); return Module.states.complete(0, 0, 1); }")
+    assert "Could not store" in page.locator("#result").inner_text()
+    page.evaluate("""() => {
+        window.loaded = null;
+        FS.writeFile = (path, bytes) => window.loaded = [bytes.length, bytes.every(v => v === 37)];
+    }""")
+    load.click()
+    page.wait_for_function("!!window.loaded")
+    assert page.evaluate("window.loaded") == [1048576, True]
+    assert page.evaluate("Module.states.take()") == -1
+    page.evaluate("Module.states.complete(1, 0, 1)")
 
     page.click("#keyTab")
     page.locator("#bindings .row").filter(has_text="Cross").locator("button").first.click()
