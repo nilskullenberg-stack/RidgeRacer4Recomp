@@ -168,3 +168,8 @@ reinsertion. The 4 MiB limit and sector read-ahead stay the same.
 The isolated Node comparison reads 102,400 sectors from a warm cache per
 batch. It compares the median of seven batches after two warm-ups and
 checks returned bytes and cache statistics. This excludes storage latency.
+On this host the median fell from 59.11 to 26.60 ms for 102,400 cached
+reads. This saves about 0.32 microseconds per read. The larger gain for
+movies comes from the interpreter change. The browser streaming test also
+checked reads spanning pages, two tracks, EOF, eviction, the 4 MiB cap,
+and save/load on both the worklet and SDL paths.
