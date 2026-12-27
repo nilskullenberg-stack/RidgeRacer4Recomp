@@ -47,6 +47,7 @@ python3 web/test-worker.py STAGE
 python3 web/test-worker.py STAGE --sdl
 python3 web/test-offline.py STAGE
 python3 web/test-disc-only.py STAGE --benchmark quads --scale 4
+python3 web/test-disc-only.py STAGE --benchmark quads --scale 4 --bilinear
 em++ -O3 -msimd128 web/test-present-cache.cpp -o /tmp/cache.js && node /tmp/cache.js
 ```
 
@@ -235,3 +236,48 @@ reports. CPU time uses the browser's thread counter per emulated tick.
 Guest instruction counts stayed within the existing tolerances. Host load
 varied, so these measurements do not establish how much of the difference
 was caused by the prototype. Web 3.6.3 uses the unchanged 3.6.2 Wasm file.
+
+## Web 3.6.4 · Bilinear texture filtering
+
+The Wasm renderer now filters groups of four pixels on textured triangles
+and sprites. It reuses the nearest path's shading, blend and mask logic.
+Tails and possible source/destination overlaps stay on the scalar path.
+The texture sampler tests compare 262,144 results with the pinned scalar
+sampler. Scene tests also compare VRAM, scaled output and dirty tracking.
+
+The following are median milliseconds per frame for three Node runs per
+build on Linux. Each run used six warm-up and 24 timed frames at each
+scale. Both builds used the same test program and compiler flags. The
+filtered scene includes sprites, 80 textured triangles and scanout. All
+output digests matched the reference.
+
+| Internal scale | 3.6.3 filtered | 3.6.4 filtered | Time saved | 3.6.3 nearest | 3.6.4 nearest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2× | 28.208 | 13.750 | 51.3% | 4.000 | 4.125 |
+| 3× | 56.833 | 26.125 | 54.0% | 7.375 | 7.292 |
+| 4× | 94.542 | 44.292 | 53.2% | 11.625 | 12.542 |
+
+Nearest timings varied in both directions. The 4× nearest median increased
+by 0.92 ms, with overlapping ranges (11.46–15.92 and 11.83–12.58 ms).
+At 3× and 4×, even the improved filtered scene exceeds the entire 16.7 ms
+frame budget before emulation. Start with High detail at 2× or use Crisp
+for more headroom. Movie playback uses a separate path.
+
+The full player comparison used headless Chromium on the same Linux host
+with software graphics. Each row summarizes six intervals after two
+warm-ups, with the builds run in the order shown. The synthetic disc draws
+a uniform 32×24 red quad on a green field between load/store loops. This
+exercises the flat-color shortcut. It does much less filtering than the
+mixed scene above. The benchmark checks the image, 1280×960 canvas, fixed
+4× scale, bilinear setting and ~284,970 guest instructions per tick.
+
+| Version | Median FPS | Median work ms | CPU ms/tick | Total missing audio ms |
+| --- | ---: | ---: | ---: | ---: |
+| 3.6.3 | 50.31 | 11.97 | 15.19 | 0 |
+| 3.6.4 | 56.62 | 11.06 | 13.95 | 23.22 |
+| 3.6.4 | 52.63 | 11.78 | 14.97 | 0 |
+| 3.6.3 | 53.41 | 11.70 | 15.07 | 0 |
+
+Browser FPS improved in the first pair and went down slightly in the
+second. The renderer measurements isolate filtering cost. These synthetic
+tests cannot predict race FPS on Apple Silicon or establish an audio fix.

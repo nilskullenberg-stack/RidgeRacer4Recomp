@@ -164,7 +164,7 @@ def write_test_disc(folder, workload=None):
     (folder / 'demo.cue').write_text('FILE "demo.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
 
 
-def check(root, folder, workload=None, scale=1, assist=False, throttle=1):
+def check(root, folder, workload=None, scale=1, assist=False, throttle=1, bilinear=False):
     requests = []
     origin = 'https://player.test/'
     assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'apex.webp'}
@@ -187,17 +187,23 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1):
         picker = page.locator('#pickArea.picker input')
         picker.wait_for(state='attached')
         if workload:
-            page.evaluate('''scale => {
+            page.evaluate('''([scale, bilinear]) => {
+                if (bilinear) {
+                    document.getElementById('autoScale').checked = false;
+                    document.getElementById('textures').checked = true;
+                }
                 const picker = document.getElementById('scale');
                 picker.value = String(scale);
                 picker.dispatchEvent(new Event('change'));
                 const report = Module.reportFrame;
                 window.samples = [];
+                window.filterLost = false;
                 Module.reportFrame = (...args) => {
+                    if (bilinear && !(Module.videoFlags & 2)) window.filterLost = true;
                     samples.push([...args, Module.movieStall || 0]);
                     return report(...args);
                 };
-            }''', scale)
+            }''', [scale, bilinear])
         if workload == 'busy' and not assist:
             page.evaluate("""() => {
                 const el = document.getElementById('movieAssist');
@@ -255,6 +261,8 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1):
                 session.send('Emulation.setCPUThrottlingRate', {'rate': 1})
             session.detach()
             samples = page.evaluate('n => samples.slice(n,n+6)', warmup)
+            if bilinear:
+                assert page.evaluate('!filterLost && !!(Module.videoFlags & 2)'), 'Filtering disabled during benchmark'
             names = ['fps', 'speed', 'queue_ms', 'underrun_ms', 'dropped_ms', 'gap_ms',
                      'work_ms', 'draw_ms', 'wait_ms', 'skipped', 'instructions']
             # Guest instruction counts per NTSC tick on the pinned runtime.
@@ -292,7 +300,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1):
             surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
             assert surface[0] * 3 == surface[1] * 4 and surface[0] >= 320 * scale, surface
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
-            result = dict(workload=workload, scale=scale, canvas=surface, throttle=throttle,
+            result = dict(workload=workload, scale=scale, canvas=surface, throttle=throttle, bilinear=bilinear,
                           medians=medians, samples=samples)
             rate = 59.94 * sum(row[1] for row in samples) / len(samples)
             if (start_cpu is not None and end_cpu is not None and end_cpu > start_cpu
@@ -346,7 +354,10 @@ if __name__ == '__main__':
     parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on the busy benchmark')
     parser.add_argument('--cpu-throttle', default=1, type=int, choices=range(1, 7),
                         help='Chromium CPU slowdown factor during a benchmark, after boot')
+    parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads test')
     args = parser.parse_args()
+    if args.bilinear and args.benchmark != 'quads':
+        parser.error('--bilinear requires --benchmark quads')
     if args.cpu_throttle != 1 and not args.benchmark:
         parser.error('--cpu-throttle requires --benchmark')
     if args.assist and args.benchmark != 'busy':
@@ -355,6 +366,6 @@ if __name__ == '__main__':
         parser.error('--scale requires --benchmark')
     with TemporaryDirectory() as tmp:
         write_test_disc(Path(tmp), args.benchmark)
-        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist, args.cpu_throttle)
+        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist, args.cpu_throttle, args.bilinear)
         if not args.benchmark:
             print('Disc-only player booted the test program locally.')

@@ -70,6 +70,26 @@ static void compare(int s) {
         sw_set_perspective_triangle(i&8, 1, .7f, .3f);
         sw_draw_textured_triangle(133,10,113,10,145,40,42,10,9,39,20,99,624,490,8);
     }
+    // Filtered windows, UV clamps, palette and direct textures, signed
+    // gradients, cutouts, both native and mirror targets and clipped tails.
+    sw_set_texture_filter(1);
+    for (int i=0; i<96; ++i) {
+        sw_set_mask_bits(i&1, (i>>2)&1);
+        sw_set_semi_transparency(!(i&16), i&3);
+        sw_set_texture_window(i&32 ? (i*13891)&0xfffff : 0);
+        int page = ((i%4)<<7) | ((i*7)&31);
+        int x = (i*67)%352-31, y = (i*29)%223-9;
+        sw_set_color_modulation(i*3&255, i*19&255, i*31&255, i&8);
+        sw_set_perspective_triangle(i&8, 1, .3f, .7f);
+        sw_draw_shaded_textured_triangle(x,y,0,254,0x401040,x+69,y+2,220,35,0xf03183,
+            x-14,y+44,12,80,0x883020,1002,490,page,0);
+        sw_set_perspective_triangle(i&8, 1, .7f, .3f);
+        sw_draw_textured_triangle(x,y,113,10,x+43,y+2,42,10,x+9,y+29,20,99,624,490,page);
+        sw_draw_textured_rect(x,y,35,17,236,249,624,490,page);
+        sw_draw_textured_rect_scaled(x-9,y+17,41,23,255,0,i%13,240,624,490,page);
+    }
+    sw_set_texture_filter(0);
+    sw_set_texture_window(0);
     sw_set_mask_bits(0,0);
     sw_copy_rect(70,30,77,30,163,45);  // horizontal overlap
     sw_copy_rect(2,509,16,510,68,6);    // vertical overlap and wrap
@@ -80,7 +100,7 @@ static void compare(int s) {
     memset(output, 0, sizeof output);
     sw_render_display_hires(output,1280*4,969,482,313,225);
     printf("%dx %08x %08x %08x %08x\n", s, digest(pixels,sizeof pixels),
-           digest(g_hr,(size_t)g_hr_w*g_hr_h*2), digest(output,sizeof output),
+           g_hr ? digest(g_hr,(size_t)g_hr_w*g_hr_h*2) : 0, digest(output,sizeof output),
            digest(dirty,sizeof dirty));
 }
 
@@ -136,11 +156,11 @@ int main(void) {
     for (unsigned i = 0; i < 1024*512; ++i)
         input[i] = i%9 ? (uint16_t)((i*33504491u)>>8) : 0;
     sw_renderer_init(pixels);
-    for (int s = 2; s <= 4; ++s) compare(s);
+    for (int s = 1; s <= 4; ++s) compare(s);
     // Disabling rewind tracking also permits native SIMD on disjoint spans.
     // Repeat the same self-sampling, clipping and palette overlap tests.
     g_psx_vram_dirty_tracking = 0;
-    compare(2);
+    for (int s = 1; s <= 4; ++s) compare(s);
     sw_renderer_init(pixels);
     for (int s = 2; s <= 4; ++s) {
         sw_renderer_set_scale(s);
@@ -151,6 +171,14 @@ int main(void) {
         fprintf(stderr, "%dx mixed %.3f ms/frame\n", s,
                 1000.0*(clock()-start)/(24*CLOCKS_PER_SEC));
         printf("%dx mixed %08x\n",s,digest(output,320*240*s*s*4));
+        sw_set_texture_filter(1);
+        for (int i = -6; i < 24; ++i) {
+            if (!i) start = clock();
+            frame(s,i+6);
+        }
+        fprintf(stderr, "%dx filtered %.3f ms/frame\n", s,
+                1000.0*(clock()-start)/(24*CLOCKS_PER_SEC));
+        printf("%dx filtered %08x\n", s, digest(output,320*240*s*s*4));
         // Exercise large stretched, reversed and clipped HUD/background quads.
         sw_set_texture_filter(0);
         sw_set_draw_area(4, 3, 319, 239);

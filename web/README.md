@@ -273,6 +273,7 @@ python3 web/test-disc-only.py build/hosted --benchmark compare
 python3 web/test-disc-only.py build/hosted --benchmark branches
 python3 web/test-disc-only.py build/hosted --benchmark poll
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
+python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4 --bilinear
 ```
 
 The busy test keeps the 24-bit display active and writes to RAM in a loop
@@ -464,6 +465,11 @@ game continues running during the comparison.
 
 The two HD presets appear under **Advanced → More presets** when the loaded player supports texture LOD.
 Pixel sharp, Crisp, High detail and Cinema are under **Advanced → More presets**.
+
+For smoother textures, try **High detail** first. Web 3.6.4 filters four
+pixels together on eligible triangles and sprites. High detail keeps the
+internal scale at 2×. For sharper edges on distant textures, use an HD
+preset instead. Bilinear filtering pauses HD texture generation.
 
 The Graphics panel and expanded meter show the source frame and canvas
 dimensions. A 320×240 scene at 4× produces a 1280×960 frame. Once the

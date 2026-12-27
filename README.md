@@ -11,7 +11,7 @@ you can optionally [open a personal recompiled build](https://r4-web-launcher-97
 Both modes require your own disc. This unofficial project excludes the disc,
 game executable and compiled game.
 
-**[Get the web release](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/releases/tag/v3.6.0)** ·
+**[Get the web release](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/releases/latest)** ·
 **[First launch and troubleshooting](web/README.md)** ·
 **[Report a problem](https://github.com/nilskullenberg-stack/RidgeRacer4Recomp/issues)**
 
@@ -21,7 +21,7 @@ Use a Linux machine with an activated Emscripten SDK and the
 [required tools](web/README.md). Clone the release with Git.
 
 ```sh
-git clone --branch v3.6.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+git clone --branch v3.6.4 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
 cd RidgeRacer4Recomp
 mkdir -p input
 ```
