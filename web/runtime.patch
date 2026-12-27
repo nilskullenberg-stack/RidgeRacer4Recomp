@@ -1024,13 +1024,13 @@
 +    }
  }
 
-@@ -369,4 +414,6 @@
- }
+@@ -376,4 +421,6 @@
+ static int g_uv_lim[4] = { 0, 0, 255, 255 };
 
 +#include "hires.h"
 +
- /* Per-prim uv sampling bounds (inclusive), Beetle-PSX model: bilinear
-  * neighbours clamp to the prim's own texture rect so they never blend in
+ static uint16_t bl_fetch(int u, int v, uint16_t texpage,
+                          uint16_t clut_x, uint16_t clut_y) {
 @@ -414,5 +461,6 @@
      uint16_t c11 = bl_fetch(iu + su, iv + sv, texpage, clut_x, clut_y);
 
@@ -1256,21 +1256,22 @@
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -976,4 +1071,13 @@
+@@ -976,4 +1071,14 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
-+        if (!g_texture_filter && web_span_safe(t, y, sx, ex, texpage, clut_y) &&
++        if (web_span_safe(t, y, sx, ex, texpage, clut_y) &&
 +            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
 +            sx = web_texture_span(hd, mip, t->buf + y*t->w, sx, ex, xa, span,
 +                                  ua, va, ub, vb, texpage, clut_x, clut_y, g_raw_texture,
 +                                  g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b,
-+                                  perspective, qa, qb, uqa, uqb, vqa, vqb);
++                                  perspective, qa, qb, uqa, uqb, vqa, vqb,
++                                  g_texture_filter ? bilinear_center_shift_for_target(t) : 0);
 +        }
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -994,5 +1098,6 @@
+@@ -994,5 +1099,6 @@
                  put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
              } else {
 -                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
@@ -1278,7 +1279,7 @@
 +                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
                                               texpage, clut_x, clut_y);
                  put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
-@@ -1063,4 +1168,8 @@
+@@ -1063,4 +1169,8 @@
                                              int perspective,
                                              float q0, float q1, float q2) {
 +    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
@@ -1287,7 +1288,7 @@
 +        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2, &mip);
      /* Sort by Y, keeping UV and color modulation in sync */
      if (y0 > y1) {
-@@ -1089,6 +1198,8 @@
+@@ -1089,6 +1199,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1298,28 +1299,29 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -1104,5 +1215,5 @@
+@@ -1104,5 +1216,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -1155,4 +1266,13 @@
+@@ -1155,4 +1267,14 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
-+        if (!g_texture_filter && web_span_safe(t, y, sx, ex, texpage, clut_y) &&
++        if (web_span_safe(t, y, sx, ex, texpage, clut_y) &&
 +            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
 +            sx = web_texture_span(hd, mip, t->buf + y*t->w, sx, ex, xa, span,
 +                                  ua, va, ub, vb, texpage, clut_x, clut_y, raw_texture,
 +                                  ra, ga, ba, rb, gb, bb,
-+                                  perspective, qa, qb, uqa, uqb, vqa, vqb);
++                                  perspective, qa, qb, uqa, uqb, vqa, vqb,
++                                  g_texture_filter ? bilinear_center_shift_for_target(t) : 0);
 +        }
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -1179,5 +1299,6 @@
+@@ -1179,5 +1301,6 @@
                  put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
              } else {
 -                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
@@ -1327,7 +1329,7 @@
 +                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
                                               texpage, clut_x, clut_y);
                  put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
-@@ -1254,7 +1375,5 @@
+@@ -1254,7 +1377,5 @@
          int ex = min_i(x + w - 1, t->cx2);
 
 -        for (int px = sx; px <= ex; px++) {
@@ -1336,7 +1338,7 @@
 +        web_flat_span(t, py, sx, ex + 1, color);
      }
  }
-@@ -1304,4 +1423,52 @@
+@@ -1304,4 +1425,52 @@
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage) {
 +    /* Native and mirror are distinct. A nearest sprite therefore has one
@@ -1389,7 +1391,25 @@
 +    }
      int s = t->s;
      for (int row = 0; row < h; row++) {
-@@ -1396,4 +1563,8 @@
+@@ -1311,8 +1480,13 @@
+         float fv = (float)v + (float)row / (float)s;
+
+-        for (int col = 0; col < w; col++) {
+-            int px = x + col;
+-            if (px < t->cx1 || px > t->cx2) continue;
+-
++        int left = max_i(x, t->cx1), right = min_i(x+w, t->cx2+1);
++#ifdef __wasm_simd128__
++        if (g_texture_filter && left >= 0 && right <= t->w && right-left >= 4 &&
++            (unsigned)py < (unsigned)t->h && web_span_safe(t, py, left, right, texpage, clut_y))
++            left = web_filtered_row(t->buf + py*t->w, left, right, x, u, 1, s, fv,
++                                    bilinear_center_shift_for_target(t), texpage, clut_x, clut_y);
++#endif
++        for (int px = left; px < right; ++px) {
++            int col = px - x;
+             uint16_t texel;
+             if (g_texture_filter) {
+@@ -1396,4 +1570,8 @@
      int du = u1 - u0;
      int dv = v1 - v0;
 +    if (t->buf == g_hr && t->s > 1 && !g_texture_filter) {
@@ -1398,13 +1418,31 @@
 +    }
 
      for (int row = 0; row < h; row++) {
-@@ -1542,4 +1713,5 @@
+@@ -1403,8 +1581,13 @@
+         int tv = (int)(v0 + ((int64_t)dv * row) / h) & 0xFF;
+         float fv = (float)v0 + (float)dv * (float)row / (float)h;
+-        for (int col = 0; col < w; col++) {
+-            int px = x + col;
+-            if (px < t->cx1 || px > t->cx2) continue;
+-
++        int left = max_i(x, t->cx1), right = min_i(x+w, t->cx2+1);
++#ifdef __wasm_simd128__
++        if (g_texture_filter && left >= 0 && right <= t->w && right-left >= 4 &&
++            (unsigned)py < (unsigned)t->h && web_span_safe(t, py, left, right, texpage, clut_y))
++            left = web_filtered_row(t->buf + py*t->w, left, right, x, u0, du, w, fv,
++                                    bilinear_center_shift_for_target(t), texpage, clut_x, clut_y);
++#endif
++        for (int px = left; px < right; ++px) {
++            int col = px - x;
+             uint16_t texel;
+             if (g_texture_filter) {
+@@ -1542,4 +1725,5 @@
      y &= (VRAM_HEIGHT - 1);
      g_vram[y * VRAM_WIDTH + x] = pixel;
 +    web_touch(x,y);
      gpu_vram_dirty_mark_row((uint32_t)y);
 
-@@ -1569,21 +1741,6 @@
+@@ -1569,21 +1753,6 @@
      const int s = g_scale;
      if (s <= 1) return;
 -    uint16_t *row = (uint16_t *)malloc((size_t)g_hr_w * sizeof(uint16_t));
@@ -1427,7 +1465,7 @@
 +        uint16_t *row = g_hr + (size_t)y * s * g_hr_w;
          const uint16_t *src = g_vram + (size_t)y * VRAM_WIDTH;
          for (int x = 0; x < VRAM_WIDTH; x++) {
-@@ -1593,14 +1750,14 @@
+@@ -1593,14 +1762,14 @@
                  d[dx] = p;
          }
 -        for (int dy = 0; dy < s; dy++) {
@@ -1444,7 +1482,7 @@
 +    web_detail_write(x,y,w,h);
 
      /* Full-VRAM replace (savestate / boot_state): memcpy + one HR rebuild.
-@@ -1614,7 +1771,28 @@
+@@ -1614,7 +1783,28 @@
      }
 
 -    /* Contiguous non-wrapping rect, no HR: memcpy each row. */
@@ -1474,7 +1512,7 @@
 +    }
      if (!g_hr && x + w <= VRAM_WIDTH && y + h <= VRAM_HEIGHT) {
          for (int row = 0; row < h; row++) {
-@@ -1639,7 +1817,7 @@
+@@ -1639,7 +1829,7 @@
                  int bx = px * s, by = py * s;
                  for (int dy = 0; dy < s; dy++) {
 -                    uint16_t *dst = g_hr + (size_t)((by + dy) % g_hr_h) * g_hr_w;
@@ -1484,7 +1522,7 @@
 +                        dst[bx + dx] = pixel;
                  }
              }
-@@ -1729,9 +1907,21 @@
+@@ -1729,9 +1919,21 @@
          uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
 
 -        for (int col = 0; col < out_w; col++) {

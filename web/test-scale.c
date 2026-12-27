@@ -13,6 +13,41 @@ void gpu_vram_dirty_mark_row_impl(uint32_t y) { (void)y; }
 void gpu_vram_dirty_mark_rect(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
 void gpu_vram_dirty_mark_all(void) {}
 
+#ifdef __wasm_simd128__
+// Include palette wraparound, transparent edges, STP ties, UV limits,
+// texture windows and fractional positions just below zero.
+static int check_bilinear(void) {
+    uint32_t seed = 9325;
+    for (unsigned i = 0; i < 1024*512; ++i)
+        pixels[i] = i%7 ? (uint16_t)((i*33504491u)>>8) : 0;
+    for (int i=0; i<65536; ++i) {
+        int page = (i & 31) | (((i>>5)&3)<<7);
+        sw_set_texture_window(i&128 ? (i*13891)&0xfffff : 0);
+        sw_rect_uv_limits(i&256 ? 245 : 0, 0, i&256 ? 11 : 256, i&512 ? 230 : 256);
+        WebFloat4 u, v;
+        for (int k=0; k<4; ++k) {
+            seed = 1664525u*seed + 1013904223u;
+            u[k] = ((int)(seed >> 14) - 65536) / 512.0f;
+            seed = 1664525u*seed + 1013904223u;
+            v[k] = ((int)(seed >> 14) - 65536) / 512.0f;
+        }
+        u[0] = (i & 255) + ((i>>8) / 256.0f);
+        v[0] = (i>>8) + ((i & 255) / 256.0f);
+        WebInt4 got = web_bilinear4(u, v, page, 1013, 490);
+        for (int k=0; k<4; ++k) {
+            int expected = texel_fetch_bilinear(u[k], v[k], page, 1013, 490);
+            if (got[k] != expected) {
+                fprintf(stderr, "Filtered sample %d lane %d got %x expected %x\n",i,k,got[k],expected);
+                return 0;
+            }
+        }
+    }
+    sw_set_texture_window(0);
+    puts("262,144 filtered samples matched the scalar renderer.");
+    return 1;
+}
+#endif
+
 int main(void) {
     // Include the last lane in every group, row boundaries and palette mask bits.
     for (int w = 64; w <= 128; w *= 2) {
@@ -27,6 +62,9 @@ int main(void) {
         snapshot[w*256-1] = 0;
     }
     sw_renderer_init(pixels);
+#ifdef __wasm_simd128__
+    if (!check_bilinear()) return 40;
+#endif
     const int sizes[] = {2, 3, 4, 1, 4, 2, 1};
     for (unsigned k = 0; k < sizeof(sizes)/sizeof(sizes[0]); ++k) {
         const int s = sizes[k];

@@ -178,6 +178,61 @@ static inline WebInt4 web_texels(WebInt4 u, WebInt4 v, uint16_t page, uint16_t c
     return web_gather(g_vram + ((cy & 511) << 10), (index + (int)cx) & 1023);
 }
 
+// Four independent bilinear samples. Apply wrap before primitive limits,
+// and let texture windows override those limits as in bl_fetch.
+static inline WebInt4 web_limit_uv(WebInt4 pos, int axis) {
+    pos &= 255;
+    if (g_tw_mask_x | g_tw_mask_y) return pos;
+    v128_t lo = wasm_i32x4_splat(g_uv_lim[axis]);
+    v128_t hi = wasm_i32x4_splat(g_uv_lim[axis+2]);
+    return (WebInt4)wasm_i32x4_min(hi, wasm_i32x4_max(lo, (v128_t)pos));
+}
+
+static inline WebInt4 web_bilinear4(WebFloat4 fu, WebFloat4 fv,
+                                    uint16_t page, uint16_t cx, uint16_t cy) {
+    WebFloat4 iu = (WebFloat4)wasm_f32x4_floor((v128_t)fu);
+    WebFloat4 iv = (WebFloat4)wasm_f32x4_floor((v128_t)fv);
+    WebInt4 u = web_trunc(iu), v = web_trunc(iv);
+    WebInt4 x0 = web_limit_uv(u, 0), y0 = web_limit_uv(v, 1);
+    WebInt4 a = web_texels(x0, y0, page, cx, cy);
+    if (!wasm_v128_any_true((v128_t)a)) return a;
+    WebInt4 fx = web_trunc((fu-iu)*256.0f) - 128;
+    WebInt4 fy = web_trunc((fv-iv)*256.0f) - 128;
+    WebInt4 x1 = web_limit_uv(u + ((fx < 0) | 1), 0);
+    WebInt4 y1 = web_limit_uv(v + ((fy < 0) | 1), 1);
+    WebInt4 b = web_texels(x1, y0, page, cx, cy);
+    WebInt4 c = web_texels(x0, y1, page, cx, cy);
+    WebInt4 d = web_texels(x1, y1, page, cx, cy);
+    if (!wasm_v128_any_true((v128_t)((a^b) | (a^c) | (a^d)))) return a;
+    fx = (WebInt4)wasm_i32x4_abs((v128_t)fx);
+    fy = (WebInt4)wasm_i32x4_abs((v128_t)fy);
+    WebInt4 wa = (256-fx)*(256-fy);
+    WebInt4 wb = (fx*(256-fy)) & (b != 0);
+    WebInt4 wc = ((256-fx)*fy) & (c != 0);
+    WebInt4 wd = (fx*fy) & (d != 0);
+    WebInt4 total = wa + wb + wc + wd;
+#define WEB_WEIGHTED(shift, mask) \
+    ((((a >> shift) & mask) * wa) + (((b >> shift) & mask) * wb) + \
+     (((c >> shift) & mask) * wc) + (((d >> shift) & mask) * wd))
+    WebInt4 r = WEB_WEIGHTED(0, 31), g = WEB_WEIGHTED(5, 31), blue = WEB_WEIGHTED(10, 31);
+    WebInt4 stp = (WEB_WEIGHTED(15, 1) * 2 >= total) & 0x8000;
+#undef WEB_WEIGHTED
+    if (wasm_i32x4_all_true((v128_t)(total == 65536))) {
+        r >>= 16;
+        g >>= 16;
+        blue >>= 16;
+    } else {
+        // All numerators fit exactly in f32. A non-integral quotient is
+        // at least 1/65536 from an integer, much greater than one ulp at
+        // 31. Truncating a correctly rounded division matches integer /.
+        WebFloat4 denom = (WebFloat4)wasm_f32x4_convert_i32x4((v128_t)total);
+        r = web_trunc((WebFloat4)wasm_f32x4_convert_i32x4((v128_t)r) / denom);
+        g = web_trunc((WebFloat4)wasm_f32x4_convert_i32x4((v128_t)g) / denom);
+        blue = web_trunc((WebFloat4)wasm_f32x4_convert_i32x4((v128_t)blue) / denom);
+    }
+    return (r | (g << 5) | (blue << 10) | stp) & (a != 0);
+}
+
 static inline WebInt4 web_blend_channel(WebInt4 bg, WebInt4 fg, int subtract) {
     if (subtract) return (WebInt4)wasm_i32x4_max((v128_t)(bg - fg), wasm_i32x4_splat(0));
     return web_channel(bg + fg);
@@ -207,6 +262,45 @@ static inline int web_span_safe(const RTarget *t, int y, int x, int end,
     return limit <= 1024 && (end <= base || x >= limit);
 }
 
+static inline void web_shade4(uint16_t *dst, WebInt4 tex, WebFloat4 t, int neutral,
+                              float ra, float ga, float ba, float rb, float gb, float bb) {
+    WebInt4 pixel = tex & 0x7fff;
+    if (!neutral) {
+        WebInt4 r = web_trunc(ra + (rb-ra)*t);
+        WebInt4 g = web_trunc(ga + (gb-ga)*t);
+        WebInt4 b = web_trunc(ba + (bb-ba)*t);
+        pixel = web_channel(((tex & 31) * r) >> 4)
+              | (web_channel((((tex >> 5) & 31) * g) >> 4) << 5)
+              | (web_channel((((tex >> 10) & 31) * b) >> 4) << 10);
+    }
+    WebInt4 old = (WebInt4)wasm_u32x4_extend_low_u16x8(wasm_v128_load64_zero(dst));
+    // STP controls blending independently for each nonzero texel.
+    if (g_semi_trans_enabled) {
+        WebInt4 mixed = web_blend4(old, pixel, g_semi_trans_mode);
+        pixel = (WebInt4)wasm_v128_bitselect((v128_t)mixed, (v128_t)pixel, (v128_t)(tex >= 32768));
+    }
+    if (g_mask_set_bit) pixel |= 0x8000;
+    WebInt4 keep = tex == 0;
+    if (g_mask_check_bit) keep |= old >= 32768;
+    web_store4(dst, (WebInt4)wasm_v128_bitselect((v128_t)old, (v128_t)pixel, (v128_t)keep));
+}
+
+// Keep the multiply before the divide for scaled and reversed rectangles.
+// The scalar loop handles tails and reads that may overlap destination VRAM.
+static inline int web_filtered_row(uint16_t *line, int x, int end, int left,
+                                   int u, int du, int extent, float fv, float shift,
+                                   uint16_t page, uint16_t cx, uint16_t cy) {
+    const int neutral = g_raw_texture || (g_mod_r == 16 && g_mod_g == 16 && g_mod_b == 16);
+    for (; x+4 <= end; x+=4) {
+        WebFloat4 col = (WebFloat4){0, 1, 2, 3} + (float)(x-left);
+        WebFloat4 fu = (float)u + ((float)du * col) / (float)extent;
+        WebInt4 tex = web_bilinear4(fu + shift, (WebFloat4){0} + (fv+shift), page, cx, cy);
+        web_shade4(line+x, tex, (WebFloat4){0}, neutral,
+                   g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b);
+    }
+    return x;
+}
+
 // WebAssembly has no gather instruction. Interpolate coordinates in parallel,
 // fetch each palette/direct texel, then modulate and pack four lanes together.
 static inline int web_texture_span(const uint16_t *hd, int mip, uint16_t *line, int x, int end, int xa, int span,
@@ -214,7 +308,7 @@ static inline int web_texture_span(const uint16_t *hd, int mip, uint16_t *line, 
                                    uint16_t page, uint16_t cx, uint16_t cy, int raw,
                                    float ra, float ga, float ba, float rb, float gb, float bb,
                                    int perspective, float qa, float qb,
-                                   float uqa, float uqb, float vqa, float vqb) {
+                                   float uqa, float uqb, float vqa, float vqb, float shift) {
     const int neutral = raw || (ra == 16 && ga == 16 && ba == 16 &&
                                 rb == 16 && gb == 16 && bb == 16);
     for (; x+4 <= end; x += 4) {
@@ -228,32 +322,16 @@ static inline int web_texture_span(const uint16_t *hd, int mip, uint16_t *line, 
             fv = (WebFloat4)wasm_v128_bitselect((v128_t)((vqa+(vqb-vqa)*t)/q), (v128_t)fv, valid);
         }
         WebInt4 tex;
-        if (hd) {
+        if (shift != 0) {
+            tex = web_bilinear4(fu+shift, fv+shift, page, cx, cy);
+        } else if (hd) {
             WebInt4 offsets = mip ? ((web_trunc(fv) & 255) << 8) | (web_trunc(fu) & 255)
                                   : ((web_trunc(fv*2) & 511) << 9) | (web_trunc(fu*2) & 511);
             tex = web_gather(hd, offsets);
         } else {
             tex = web_texels(web_trunc(fu) & 255, web_trunc(fv) & 255, page, cx, cy);
         }
-        WebInt4 pixel = tex & 0x7fff;
-        if (!neutral) {
-            WebInt4 r = web_trunc(ra + (rb-ra)*t);
-            WebInt4 g = web_trunc(ga + (gb-ga)*t);
-            WebInt4 b = web_trunc(ba + (bb-ba)*t);
-            pixel = web_channel(((tex & 31) * r) >> 4)
-                  | (web_channel((((tex >> 5) & 31) * g) >> 4) << 5)
-                  | (web_channel((((tex >> 10) & 31) * b) >> 4) << 10);
-        }
-        WebInt4 old = (WebInt4)wasm_u32x4_extend_low_u16x8(wasm_v128_load64_zero(line+x));
-        // STP controls blending independently for each nonzero texel.
-        if (g_semi_trans_enabled) {
-            WebInt4 mixed = web_blend4(old, pixel, g_semi_trans_mode);
-            pixel = (WebInt4)wasm_v128_bitselect((v128_t)mixed, (v128_t)pixel, (v128_t)(tex >= 32768));
-        }
-        if (g_mask_set_bit) pixel |= 0x8000;
-        WebInt4 keep = tex == 0;
-        if (g_mask_check_bit) keep |= old >= 32768;
-        web_store4(line+x, (WebInt4)wasm_v128_bitselect((v128_t)old, (v128_t)pixel, (v128_t)keep));
+        web_shade4(line+x, tex, t, neutral, ra, ga, ba, rb, gb, bb);
     }
     return x;
 }
