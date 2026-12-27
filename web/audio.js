@@ -11,6 +11,7 @@ Module['webAudio'] = (() => {
         this.read = this.fill = this.gain = 0;
         this.used = this.missed = this.dropped = 0;
         this.started = false;
+        this.returned = [];
         this.port.onmessage = ({data}) => {
           const n = data.length / 2;
           const excess = Math.max(0, this.fill + n - 32768);
@@ -25,6 +26,10 @@ Module['webAudio'] = (() => {
             this.ring.set(data.subarray(first));
           }
           this.fill += n;
+          // Send bounded batches back with the next acknowledgement. The
+          // worklet has copied these samples into its own ring by now.
+          if (data.byteLength === 8192 && data.buffer.byteLength === 8192 &&
+              this.returned.length < 8) this.returned.push(data.buffer);
           this.started = true;
         };
       }
@@ -59,7 +64,12 @@ Module['webAudio'] = (() => {
         this.missed += left.length - n;
         // Batch acknowledgements and include partial blocks on starvation.
         if (this.used + this.missed >= 512 || n < left.length && this.used) {
-          this.port.postMessage([this.used, this.missed, this.dropped]);
+          const report = [this.used, this.missed, this.dropped];
+          if (this.returned.length) {
+            report.push(this.returned);
+            this.port.postMessage(report, this.returned);
+            this.returned.length = 0;
+          } else this.port.postMessage(report);
           this.used = this.missed = this.dropped = 0;
         }
         return true;
@@ -68,6 +78,7 @@ Module['webAudio'] = (() => {
     registerProcessor('stereo-sink', StereoSink);
   `;
   let context, node, queued = 0, missing = 0, dropped = 0;
+  const pool = [];
   let last = 0, elapsed = 0, peak = 0;
   function resetCadence() {
     last = elapsed = peak = 0;
@@ -94,9 +105,16 @@ Module['webAudio'] = (() => {
   if (enabled) for (const event of gestures) document.addEventListener(event, unlock, true);
 
   return {
-    targetMs: 56, pressure: false,
+    targetMs: 56, pressure: false, recycled: 0,
+    deviceMs() {
+      if (!Number.isFinite(context?.outputLatency)) return null;
+      return 1000 * (context.outputLatency + (context.baseLatency || 0));
+    },
     listen() {
-      node.port.onmessage = ({data: [used, lost, overflow]}) => {
+      node.port.onmessage = ({data: [used, lost, overflow, buffers]}) => {
+        if (buffers) for (const buffer of buffers) {
+          if (pool.length < 8 && buffer.byteLength === 8192) pool.push(buffer);
+        }
         queued -= used + overflow;
         missing += lost;
         dropped += overflow;
@@ -151,6 +169,11 @@ Module['webAudio'] = (() => {
         });
         this.listen();
         context.onstatechange = resetCadence;
+        navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+          resetCadence();
+          this.targetMs = Math.max(56, this.targetMs);
+          unlock();
+        });
         node.connect(context.destination);
         document.addEventListener('visibilitychange', visibility);
         Module['audioBackend'] = 'worklet';
@@ -173,7 +196,8 @@ Module['webAudio'] = (() => {
       last = now;
       // Track the worst gap per two-second window. Occasional missed
       // VBlanks must not pin the reserve at a much older stall's peak.
-      const need = Math.min(120, Math.max(28, gap + (gap > 30 ? 20 : 10)));
+      const floor = [18, 72].includes(Module.audioReserve) ? Module.audioReserve : 28;
+      const need = Math.min(120, Math.max(floor, gap + (gap > 30 ? 20 : 10)));
       peak = Math.max(peak, need);
       this.targetMs = Math.max(this.targetMs, need);
       elapsed += gap;
@@ -190,7 +214,10 @@ Module['webAudio'] = (() => {
       return Math.min(budget, Math.max(0, blocks));
     },
     push(samples) {
-      const packet = samples.slice();
+      const reuse = samples.length === 4096 && pool.pop();
+      const packet = reuse ? new Int16Array(reuse) : new Int16Array(samples.length);
+      if (reuse) ++this.recycled;
+      packet.set(samples);
       queued += packet.length / 2;
       node.port.postMessage(packet, [packet.buffer]);
     }

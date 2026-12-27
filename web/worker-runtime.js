@@ -5,7 +5,7 @@
   }, {once:true});
 }
 
-function runCpuWorker(Module, {canvas, screen}) {
+function runCpuWorker(Module, {canvas, screen, output}) {
   // SDL's Emscripten video backend asks for #canvas, CSS dimensions and event
   // targets even with a fixed window. Browser input stays on the page.
   canvas.style = {removeProperty(){}, setProperty(){}};
@@ -34,15 +34,16 @@ function runCpuWorker(Module, {canvas, screen}) {
     close() {}
   };
   let disc, visible, command = 0, cache, pack = new Map();
+  // Match the page's FIFO of recently exported pages. Repeated texture
+  // invalidations should not retransmit a known 128 KiB preview.
+  const sentPages = new Set();
   const paths = [];
   const channel = new MessageChannel();
   const queue = [];
   channel.port1.onmessage = () => queue.shift()();
   Object.assign(Module, {
     canvas,
-    // The page-only post-process overlay cannot share SDL's transferred
-    // canvas. Keep SDL presentation active even when a GPU preset is stored.
-    presenter: {present: () => false, fallback() {}},
+    workerOutput:output,
     onAbort: () => postMessage({type:'r4.abort'}),
     nextTask: () => new Promise(resolve => { queue.push(resolve); channel.port2.postMessage(0); }),
     whenVisible: () => !document.hidden ? Promise.resolve() : new Promise(resolve => { visible = resolve; }),
@@ -52,13 +53,18 @@ function runCpuWorker(Module, {canvas, screen}) {
     reportFrame(...args) {
       const {sourceSize, movieStall, frameP95, audioRate, stretchActive, frameIntervals} = Module;
       const {pressure, targetMs} = Module.webAudio || {};
-      postMessage({type:'r4.report', args, pressure, targetMs, stats:{reusedFrames:Module.reusedFrames, sourceSize, movieStall, frameP95,
+      postMessage({type:'r4.report', args, pressure, targetMs, stats:{surfaceStats:Module.presenter.status(),runtimeProfile:Module.runtimeProfile,
+        reusedFrames:Module.reusedFrames, sourceSize, movieStall, frameP95,
                    audioRate, stretchActive, frameIntervals, discCache:cache}});
       return Module.reduce || 0;
     },
     texturePage(hash, source, target) {
-      const copy = source.slice();
-      postMessage({type:'r4.page', hash, source:copy}, [copy.buffer]);
+      if (!sentPages.has(hash)) {
+        if (sentPages.size === 32) sentPages.delete(sentPages.values().next().value);
+        sentPages.add(hash);
+        const copy = source.slice();
+        postMessage({type:'r4.page', hash, source:copy}, [copy.buffer]);
+      }
       const art = pack.get(hash.toString(16).padStart(8, '0'));
       if (!art) return 0;
       for (let i = 0; i < target.length; ++i) {
@@ -91,6 +97,11 @@ function runCpuWorker(Module, {canvas, screen}) {
   });
   self.onmessage = ({data}) => {
     switch (data.type) {
+      case 'r4.output':
+        if (output) Module.presenter.configure({...data.options,
+          backend:data.options.backend === 'webgl2' ? 'webgl2' : 'off'});
+        break;
+      case 'r4.redraw': Module.presenter.captureCanvas(); break;
       case 'r4.disc':
         cache = installDisc(fs, data.files, data.names);
         disc(data.path);

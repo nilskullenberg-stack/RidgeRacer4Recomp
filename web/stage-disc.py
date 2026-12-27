@@ -80,11 +80,30 @@ button = """<button id="offline" hidden>Save player offline</button>
   if (!('serviceWorker' in navigator)) return;
   const button = document.getElementById('offline');
   button.hidden = false;
+  const status = document.getElementById('offlineStatus');
+  function showState(registration) {
+    if (!status || !registration) return;
+    const update = () => {
+      status.textContent = registration.waiting && registration.active
+        ? 'Update ready. Close all player tabs to activate it.'
+        : registration.installing ? 'Preparing offline files…'
+        : registration.active ? 'Offline player installed on this browser.' : '';
+    };
+    const watch = () => {
+      registration.installing?.addEventListener('statechange',update);
+      update();
+    };
+    registration.addEventListener('updatefound',watch);
+    watch();
+  }
+  navigator.serviceWorker.getRegistration().then(showState).catch(()=>{});
+
   button.onclick = async () => {
     button.disabled = true;
     button.textContent = 'Saving player…';
     try {
       const registration = await navigator.serviceWorker.register('./offline.js', {updateViaCache:'none'});
+      showState(registration);
       const worker = registration.installing;
       if (worker) await new Promise((resolve, reject) => {
         function check() {

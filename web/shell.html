@@ -118,6 +118,18 @@ dialog.comparing::backdrop { background:transparent }
 #players {width:100%;padding:12px;background:#222;color:white;border:1px solid #666;border-radius:5px}
 #padStatus {color:var(--gold);font:600 13px monospace}
 #keyPage nav { margin-top:14px }
+#padSetup { margin:14px 0; border:1px solid var(--line); padding:12px; border-radius:5px }
+#padSetup summary { cursor:pointer; font-weight:700 }
+#padSetup[open] summary { color:var(--gold); margin-bottom:12px }
+#padSetup label { display:flex; gap:8px; align-items:center; margin:10px 0; font-size:14px }
+#padSetup select { min-width:0; max-width:60%; flex:1; margin-left:auto; padding:7px }
+#padSetup input { min-width:0; accent-color:var(--gold) }
+#padSetup input[type=range] { flex:1 }
+#padSetup output { color:var(--gold); font:600 13px monospace }
+#padLive { display:block; padding:10px; background:var(--ink); min-height:3.5em; line-height:1.6; border-left:3px solid var(--gold); overflow-wrap:anywhere }
+#padSetup nav { justify-content:flex-start }
+#padBindings label { border-bottom:1px solid var(--line); padding-bottom:6px }
+#panel [data-pad-focus] { outline:3px solid var(--gold); outline-offset:2px }
 #videoPage label { display:flex; align-items:center; gap:12px; cursor:pointer }
 #videoPage input { width:18px; height:18px; flex:none; margin:0; accent-color:var(--gold) }
 #videoPage select { margin-left:auto; min-width:0 }
@@ -219,6 +231,32 @@ main:fullscreen #quick { display:block }
   .choose { padding:10px 16px; margin-bottom:8px }
   footer { min-height:0; padding-block:10px }
 }
+#launcherTools {display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin-top:16px;font-size:13px}
+#launcherTools button {background:transparent;border:none;padding:2px 0;color:inherit;font-size:inherit;border-bottom:1px solid}
+#launcherTools a {color:inherit;font-weight:bold}
+#recentRace {font:700 12px monospace;opacity:.8}
+#guide {width:min(92vw,510px);padding:24px}
+#guide form {display:flex;align-items:center;justify-content:space-between}
+#guide ol {padding-left:22px;line-height:1.65}
+#guide li::marker,#guide strong {color:var(--gold)}
+#guide summary,#systems summary {font-weight:bold;cursor:pointer}
+#guide a {color:var(--gold)}
+#systems {border:1px solid var(--line);padding:12px 14px;border-radius:6px;margin:12px 0}
+#systems p,#guide p {font-size:14px;color:var(--muted)}
+#liveProfile {white-space:pre-line;font:13px/1.55 monospace;color:var(--gold)}
+#pickArea progress {display:block;width:100%;height:8px;margin:14px 0;accent-color:black}
+#pickArea progress[hidden] {display:none}
+#meter {touch-action:none}
+#meter[data-side="left"] {left:12px;right:auto;text-align:left}
+#meter[data-edge="bottom"] {top:auto;bottom:12px}
+main:fullscreen #meter[data-side="left"][data-edge="top"] {top:60px}
+body.quietBar:has(#launch[hidden]) header:not(:hover,:focus-within) {position:fixed;top:0;width:100%;z-index:5;transform:translateY(calc(-100% + 5px))}
+body.quietBar:has(#launch[hidden]) header {position:fixed;top:0;width:100%;z-index:5}
+body.quietBar:has(#launch[hidden]) #quick {display:block}
+body.contrast {--muted:#eee;--line:#aaa;--surface:#050505}
+body.contrast button,body.contrast select {border-color:currentColor}
+@media (prefers-reduced-motion:reduce) { * {animation:none!important;transition:none!important} }
+@media (max-width:650px) {#launcherTools {justify-content:center;margin:10px auto 20px} #systems select {max-width:52%}}
 </style>
 </head>
 <body>
@@ -228,7 +266,7 @@ main:fullscreen #quick { display:block }
   </symbol>
 </svg>
 <header>
-<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player · 3.0</span></div>
+<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player · <span id="release">3.7.0</span></span></div>
 <nav aria-label="Player">
 <button id="capture" aria-label="Capture" hidden title="Save a race frame as launcher artwork"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>Capture</button>
 <button id="states" title="F2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6"/></svg>Save states</button>
@@ -269,6 +307,11 @@ main:fullscreen #quick { display:block }
           </svg>
         </h1>
         <div id="pickArea" role="region" aria-label="Disc selection"><p id="boot" role="status">Loading the player…</p></div>
+        <div id="launcherTools">
+          <button id="openGuide">Quick start</button>
+          <a id="safeMode" href="?safe=1">Safe mode</a>
+          <span id="recentRace"></span>
+        </div>
       </div>
     </div>
     <footer>
@@ -287,11 +330,52 @@ main:fullscreen #quick { display:block }
 <button id="quick" title="Menu (F2)">Menu</button>
 
 <button id="meter" hidden aria-expanded="false" title="Click for audio and frame timing. 95% of frames finished within the p95 time."></button></main>
+<dialog id="guide" aria-labelledby="guideTitle">
+<form method="dialog"><h2 id="guideTitle">Quick start</h2><button>Done</button></form>
+<ol>
+<li>Choose your US <strong>BIN and CUE</strong> together. They stay on this device.</li>
+<li>For an 8 GB Mac, try Low-memory mode before choosing files. For sharper edges, choose Retina in Graphics.</li>
+<li>Press Enter to start. Steer with the arrows, accelerate with Z and brake with X. Connect a controller and press a button to use it.</li>
+<li>F2 opens the menu. Use Save states to back up progress. Option + S saves quickly and Option + L loads the latest quick save.</li>
+</ol>
+<label><input type="checkbox" id="cycleArt"> Rotate cover art while the launcher is open</label>
+<p id="offlineStatus"></p>
+<details><summary>What's new</summary><p>Streaming can now upscale with WebGL 2. New controller profiles, rotating quick saves and portable backups are available. Run a stress test from Graphics and compare results with a previous build.</p></details>
+</dialog>
 <dialog id="panel" aria-labelledby="title">
 <nav><button id="stateTab">Save states</button><button id="keyTab">Controls</button><button id="videoTab">Graphics</button><button id="done">Done</button></nav>
 <h2 id="title">Controls</h2>
 <section id="statePage" hidden>
 <p id="result" role="status">Start the game to use save states.</p>
+<fieldset id="saveTools" disabled style="margin:0;padding:0;border:none;min-width:0">
+  <div style="display:flex;flex-wrap:wrap;gap:8px">
+    <button id="quickSave" aria-keyshortcuts="Alt+S">Quick save</button>
+    <button id="quickLoad" aria-keyshortcuts="Alt+L">Load latest quick save</button>
+  </div>
+  <details style="margin:14px 0;padding:12px;border-left:3px solid var(--gold);background:var(--ink)">
+    <summary style="cursor:pointer;font-weight:700">Backups &amp; storage</summary>
+    <p>Option or Alt + S saves and Option or Alt + L loads. Quick saves and autosaves share three rotating slots. The oldest is replaced first. Manual saves stay separate.</p>
+    <label>Autosave during play
+      <select id="autoSave">
+        <option value="0">Off</option><option value="2">Every 2 min</option>
+        <option value="5">Every 5 min</option><option value="10">Every 10 min</option>
+      </select>
+    </label>
+    <p><label><input type="checkbox" id="keepBeforeLoad"> Save current progress before loading</label><br>
+    <small>Replaces one recovery slot. Loading that slot or running a benchmark skips this backup.</small></p>
+    <h3>Manage saves</h3>
+    <p id="slotStorage"></p>
+    <select id="manageSlot" aria-label="Choose a saved slot" style="width:100%"></select>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0">
+      <button id="exportSlot">Download</button>
+      <button id="renameSlot">Rename</button>
+      <button id="pinSlot">Pin</button>
+      <button id="deleteSlot">Delete</button>
+    </div>
+    <label class="import">Import backup<input id="importSlot" type="file" accept=".r4save" aria-label="Import backup"></label>
+    <p>Import your own .r4save file into the first empty manual slot. Compatibility is checked against the running game.</p>
+  </details>
+</fieldset>
 <div id="slots"></div>
 <p>F2 opens this menu during play. Loading replaces current progress. Browser saves belong to this site and device.</p>
 </section>
@@ -318,10 +402,24 @@ main:fullscreen #quick { display:block }
 </div>
 <div id="benchmark" hidden>
 <strong>Race benchmark</strong>
-<p>Test 1× through 4× on the same track. Allow about 25 seconds for a quick test or a minute for an extended test. Opening a menu ends the test.</p>
+<p>Compare 1× to 4× on the same track. Optimize My Mac takes about a minute and applies a stable scale with a shorter audio queue. Opening a menu stops the test.</p>
+<button id="optimizeMac" style="background:var(--gold);color:var(--ink)">Optimize My Mac</button>
+<label>Remember results for<select id="testScene"><option value="race">Races</option><option value="menu">Menus</option></select></label>
 <b id="testResult" role="status"></b><pre id="testRows"></pre>
 <button id="calibrate" disabled>Test resolution</button>
 <button id="applyTest" hidden></button><button id="exportTest" hidden>Download report</button>
+<details id="comparison" hidden>
+<summary>Compare results</summary>
+<p>Use the same save, test length and graphics options. Positive speed differences mean a faster run. Lower work and audio gaps are better.</p>
+<label class="import">Open report<input id="compareReport" type="file" accept=".json,application/json" style="width:100%;height:100%"></label>
+<p id="compareResult" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
+</details>
+<details>
+<summary>Stress test</summary>
+<p>Measure the current scale without switching settings. Keep driving while the test runs.</p>
+<label>Duration<select id="stressDuration"><option value="30">30 seconds</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select></label>
+<button id="stressTest">Start stress test</button>
+</details>
 </div>
 <details id="advancedVideo">
 <summary>Advanced</summary>
@@ -379,6 +477,19 @@ main:fullscreen #quick { display:block }
 <p>Adaptive audio slows playback to reduce gaps. Keep pitch uses short overlapping sounds to limit pitch changes. Turn it off if you hear echoes.</p>
 <label><input type="checkbox" id="movieAssist"> Help slow movies keep pace</label>
 <p>During 24-bit playback, the disc player can give the game fewer CPU cycles per second of video. Turn this off if movies skip or stall. Races use normal timing.</p>
+<details id="systems"><summary>Performance, audio and accessibility</summary>
+<label>Output reserve<select id="audioReserve"><option value="28">Adaptive</option><option value="18">Responsive</option><option value="72">Extra cushion</option></select></label>
+<p>More reserve helps with occasional stalls and can delay sound. Available with AudioWorklet.</p>
+<label><input id="profileWork" type="checkbox"> Profile drawing and CPU cache</label>
+<label><input id="twoWay" type="checkbox"> Two-way instruction cache · experimental</label>
+<p>Profiling adds timing overhead. Try the second cache when conflicts are frequent. It applies to the disc player after the next meter update.</p>
+<div id="liveProfile"></div>
+<label><input id="tinyMeter" type="checkbox"> Compact FPS counter</label>
+<label>Meter position<select id="corner"><option value="right top">Top right</option><option value="left top">Top left</option><option value="right bottom">Bottom right</option><option value="left bottom">Bottom left</option></select></label>
+<label><input id="hideBar" type="checkbox"> Hide toolbar during play</label>
+<label><input id="contrastMode" type="checkbox"> High contrast controls</label>
+<p>Drag the counter to a corner. Press Option + 1 for Performance, Option + 2 for Balanced or Option + 3 for Retina. Hold Option + B to compare native resolution.</p>
+</details>
 <button id="restoreVideo">Reset graphics and audio</button>
 </details>
 </section>
@@ -392,7 +503,30 @@ main:fullscreen #quick { display:block }
 </select>
 <p id="padStatus" role="status"></p>
 <p id="padGuide"></p>
-<p id="padMap">Press a button to connect a standard gamepad. Steer with the D-pad or left stick. Bottom accelerates, left brakes, right confirms. Use L1 / R1 to shift.</p>
+<button id="splitPreset" hidden>Split-screen · 1× Performance</button>
+<p id="padMap">Press a button to connect a standard gamepad. Use the D-pad or left stick. Bottom accelerates, left brakes and right confirms by default.</p>
+<details id="padSetup">
+<summary>Controller setup &amp; live test</summary>
+<label>Player<select id="padSide"><option value="0">Player 1</option><option value="1">Player 2</option></select></label>
+<label>Controller<select id="padDevice"></select></label>
+<label>Profile<select id="padProfile">
+<option value="0">Driver 1</option><option value="1">Driver 2</option>
+<option value="2">Driver 3</option><option value="3">Driver 4</option></select></label>
+<label>Button labels<select id="padStyle">
+<option value="generic">Generic</option><option value="ps">PlayStation</option><option value="xbox">Xbox</option></select></label>
+<output id="padLive" aria-label="Live input" aria-live="off">Waiting for controller</output>
+<label>Deadzone<input id="padDead" type="range" min="0" max="50" step="5"><output id="padDeadValue"></output></label>
+<label>Steering sensitivity<input id="padGain" type="range" min="50" max="200" step="5"><output id="padGainValue"></output></label>
+<p>Steering is digital. A higher sensitivity needs less sideways stick travel to turn. The D-pad takes priority.</p>
+<label><input type="checkbox" id="padBuzz">Vibrate on gear button presses</label>
+<label><input type="checkbox" id="padNav">Navigate menus with a controller</label>
+<p>Press both stick buttons together to open Controls. Use the D-pad to move or adjust, the bottom button to choose and the right button to go back. Use a keyboard or mouse for saves.</p>
+<nav><button id="padTest">Test vibration</button><button id="padDefaults">Reset this profile</button></nav>
+<p id="padMessage" role="status"></p>
+<details><summary>Button assignments</summary>
+<p>Choose a physical button for each action. Assigned buttons swap places. Changes apply to both players if they share a profile.</p>
+<div id="padBindings"></div></details>
+</details>
 <h3>Player 1 · Keyboard</h3>
 <p id="notice" role="status">Choose a key, then press its replacement. Esc cancels.</p>
 <div id="bindings"></div>
@@ -403,7 +537,12 @@ var Module = {
   canvas: document.getElementById('canvas'),
   onAbort() {
     document.getElementById('launch').hidden = false;
-    document.getElementById('pickArea').textContent = 'The game stopped. Reload the page and try again at 1× resolution.';
+    const area = document.getElementById('pickArea');
+    area.replaceChildren('The player stopped. Your browser saves are still available. ');
+    const retry = document.createElement('button');
+    retry.textContent = 'Restart at 1×';
+    retry.onclick = () => { location.href = '?safe=1'; };
+    area.append(retry);
   }
 };
 (() => {
@@ -431,7 +570,68 @@ var Module = {
   });
 
   const meter = document.getElementById('meter');
+  const el = id => document.getElementById(id);
+  const safe = new URLSearchParams(location.search).get('safe') === '1';
+  Module.safeMode = safe;
+  if (safe) {
+    el('safeMode').href = './';
+    el('safeMode').textContent = 'Leave safe mode';
+  }
+  el('openGuide').onclick = () => el('guide').showModal();
+  const preferences = ['cycleArt','tinyMeter','hideBar','contrastMode','corner','twoWay','audioReserve'];
+  function setOptions() {
+    const corner = el('corner').value.split(' ');
+    meter.dataset.side = corner[0];
+    meter.dataset.edge = corner[1];
+    document.body.classList.toggle('contrast',el('contrastMode').checked);
+    document.body.classList.toggle('quietBar',el('hideBar').checked);
+    Module.profileWork = el('profileWork').checked;
+    Module.twoWay = el('twoWay').checked;
+    Module.audioReserve = Number(el('audioReserve').value);
+    updateMeter();
+  }
+  for (const name of [...preferences,'profileWork']) {
+    const control = el(name);
+    const key = 'r4.player.' + name;
+    const property = control.tagName === 'SELECT' ? 'value' : 'checked';
+    try {
+      const value = JSON.parse(localStorage.getItem(key));
+      if (!safe && preferences.includes(name) && (property === 'checked' ? typeof value === 'boolean' :
+          Array.from(control.options).some(o => o.value === value))) control[property] = value;
+    } catch {}
+    control.addEventListener('change', () => {
+      if (!safe && preferences.includes(name)) try {localStorage.setItem(key,JSON.stringify(control[property]));} catch {}
+      setOptions();
+    });
+  }
+  let drag, moved = false;
+  meter.onpointerdown = event => {
+    if (event.button || !event.isPrimary) return;
+    drag = [event.clientX,event.clientY];
+    moved = false;
+    meter.setPointerCapture(event.pointerId);
+  };
+  meter.onpointermove = event => {
+    if (!drag || !event.isPrimary) return;
+    if (!moved && Math.hypot(event.clientX-drag[0],event.clientY-drag[1]) < 12) return;
+    moved = true;
+    const rect = el('stage').getBoundingClientRect();
+    const corner = el('corner');
+    const next = (event.clientX < rect.left+rect.width/2 ? 'left ' : 'right ') +
+      (event.clientY < rect.top+rect.height/2 ? 'top' : 'bottom');
+    if (next !== corner.value) {
+      corner.value = next;
+      corner.dispatchEvent(new Event('change'));
+    }
+  };
+  meter.onlostpointercapture = () => { drag = null; };
+  try {
+    const last = Number(localStorage.getItem('r4.lastPlay'));
+    if (last > 0 && last <= Date.now()) el('recentRace').textContent = 'Last played ' + new Date(last).toLocaleDateString();
+  } catch {}
+  let recorded = false;
   let summary = '', sample;
+  setOptions();
   // Keep the latest sample so opening the meter never waits for another tick.
   function formatDetails({fill, missing, dropped, gap, work, draw, wait, skipped,
                           interpreted, decode, scale, idle, info, stall, p95, rate, stretch}) {
@@ -455,6 +655,12 @@ var Module = {
     }
     if (stall) details += '\nMovie assist +' + stall + ' cycles/instruction';
     if (Module.reusedFrames) details += "\nIdentical frames reused " + Module.reusedFrames;
+    const p = Module.runtimeProfile;
+    if (p) {
+      if (p.rasterMs != null) details += '\nRaster ' + p.rasterMs.toFixed(2) + ' ms · ' + Math.round(p.primitives) + ' draws';
+      if (p.lookups) details += '\nBlock hits ' + (100-100*p.misses/p.lookups).toFixed(1) + '% · ' + p.ways + '-way';
+      if (p.outputMissingMs || p.sourceMissingMs) details += '\nGaps · source ' + Math.round(p.sourceMissingMs) + ' · output ' + Math.round(p.outputMissingMs) + ' ms';
+    }
     if (Module.frameSummary) details += '\n' + Module.frameSummary;
     if (Module.discCache) details += '\nStreaming · ' + (Module.discCache.cached / 1048576).toFixed(1) + ' MiB';
     if (Module.audioBackend) details += '\nAudio · ' + Module.audioBackend;
@@ -464,10 +670,12 @@ var Module = {
   }
   function updateMeter() {
     if (!sample) return;
-    const next = summary + (meter.getAttribute('aria-expanded') === 'true' ? formatDetails(sample) : '');
+    const expanded = meter.getAttribute('aria-expanded') === 'true';
+    const next = expanded ? summary + formatDetails(sample) : el('tinyMeter').checked ? summary.split(' · ')[0] : summary;
     if (meter.textContent !== next) meter.textContent = next;
   }
-  meter.onclick = () => {
+  meter.onclick = event => {
+    if (moved && event.detail) { moved = false; return; }
     meter.setAttribute('aria-expanded', meter.getAttribute('aria-expanded') !== 'true');
     updateMeter();
     Module.canvas.focus();
@@ -514,7 +722,7 @@ var Module = {
         ' ' + target.width + '×' + target.height;
       const requested = document.getElementById('upscale').value;
       const status = document.getElementById('gpuStatus');
-      if (!Module.cpuWorker && Module.presenter && requested !== 'off') {
+      if (Module.presenter && requested !== 'off') {
         const description = movie ? 'Movies use native detail and standard output.'
           : Module.compareNative ? 'Comparison uses standard output.'
           : gpu ? info + (requested !== outputState.backend ? ' · Fallback' : '')
@@ -523,6 +731,24 @@ var Module = {
       }
       const output = document.getElementById('sourceInfo');
       if (output.textContent !== info) output.textContent = info;
+    }
+    if (!recorded && el('launch').hidden && source?.[0]) {
+      recorded = true;
+      try { localStorage.setItem('r4.lastPlay', String(Date.now())); } catch {}
+    }
+    if (el('systems').open && el('panel').open) {
+      const p = Module.runtimeProfile || {};
+      const lines = [];
+      if (p.rasterMs != null) lines.push('Raster ' + p.rasterMs.toFixed(2) + ' ms · Other work ' +
+        Math.max(0, work-p.rasterMs).toFixed(2) + ' ms');
+      if (p.lookups) lines.push(p.lookups.toLocaleString() + ' blocks · ' + p.collisions.toLocaleString() +
+        ' primary conflicts · ' + p.secondHits.toLocaleString() + ' secondary hits');
+      if (p.sourceQueueMs >= 0) {
+        lines.push('Source ' + Math.round(p.sourceQueueMs) + ' ms · Output ' + Math.round(p.outputQueueMs) + ' ms');
+        const device = Module.webAudio?.deviceMs?.();
+        if (device != null) lines.push('Queue + device estimate ' + Math.round(fill+device) + ' ms');
+      }
+      el('liveProfile').textContent = lines.join('\n');
     }
     const testing = Module['benchmarkFrame']?.(fps,speed,fill,missing,dropped,gap,work,draw,wait,skipped,interpreted,decode);
     if (testing) {
@@ -678,7 +904,29 @@ if (!document.querySelector('#runtime script')) {
     if (Array.isArray(saved)) photos = saved.filter(x => typeof x === 'string' && x.startsWith('data:image/jpeg;base64,')).slice(0, 3);
   } catch {}
   const launch = get('launch');
+  let coverTimer;
+  function rotation() {
+    clearInterval(coverTimer);
+    if (launch.hidden || document.hidden || !get('cycleArt').checked ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let index = 0;
+    coverTimer = setInterval(() => {
+      if (launch.hidden || document.hidden) return clearInterval(coverTimer);
+      index = (index + 1) % (photos.length + 2);
+      poster.hidden = index < photos.length;
+      cover.hidden = !poster.hidden;
+      if (!cover.hidden) cover.src = photos[index];
+      else {
+        const second = index === photos.length;
+        poster.alt = second ? 'Race hostess wearing red headphones' : 'Four racing cars sliding around a long bend';
+        poster.src = second ? 'paddock.webp' : 'apex.webp';
+      }
+    }, 12000);
+  }
+  get('cycleArt').addEventListener('change', paint);
+  document.addEventListener('visibilitychange', rotation);
   function paint() {
+    rotation();
     strip.replaceChildren();
     // Release decoded images during play, including after a fresh capture.
     // Keep the gallery data for a retry or the next launch.

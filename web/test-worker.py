@@ -76,6 +76,12 @@ def check(root, folder, sdl):
         }""")
         # Browser File objects must reach the worker without a full read.
         page.evaluate("""() => {
+            for (const id of ['profileWork','twoWay']) {
+                const el = document.getElementById(id);
+                el.checked = true;
+                el.dispatchEvent(new Event('change'));
+            }
+            window.originalRead = Blob.prototype.arrayBuffer;
             Blob.prototype.arrayBuffer = () => { throw Error('Unexpected main-thread disc copy'); };
         }""")
         picker.set_input_files([folder / 'demo.cue', folder / 'demo.bin'])
@@ -93,10 +99,32 @@ def check(root, folder, sdl):
         assert 0 < stats['cached'] <= 4 * 1024 * 1024, stats
         assert 0 < stats['bytes'] < (folder / 'demo.bin').stat().st_size, stats
         assert stats['hits'] > stats['reads'], stats
+        if not sdl:
+            page.click('#graphics')
+            page.click('#retina')
+            page.keyboard.press('Escape')
+            page.wait_for_function("Module.presenter.status().backend === 'webgl2' && Module.sourceSize[2] === 2")
+            assert page.evaluate('Module.presenter.status().width >= 1280')
+            png = page.screenshot(timeout=15000)
+            r, g, b = Image.open(BytesIO(png)).convert('RGB').getpixel((600,425))
+            assert g > 220 and max(r,b) < 25, (r,g,b)
+            page.click('#graphics')
+            page.click('#performance')
+            page.keyboard.press('Escape')
+            page.wait_for_function("Module.presenter.status().backend === 'sdl' && Module.sourceSize[2] === 1")
+        page.wait_for_function("Module.runtimeProfile?.ways === 2 && Module.runtimeProfile.rasterMs >= 0 && Number.isFinite(Module.runtimeProfile.sourceQueueMs)")
+        page.evaluate("() => { Blob.prototype.arrayBuffer = window.originalRead; }")
         page.click('#states')
         row = page.locator('#slots .row').first
         row.get_by_text('Save', exact=True).click()
         row.locator('img').wait_for()
+        page.locator('#saveTools details > summary').click()
+        with page.expect_download() as pending:
+            page.click('#exportSlot')
+        page.locator('#importSlot').set_input_files(pending.value.path())
+        page.wait_for_function("document.getElementById('result').textContent.startsWith('Imported')")
+        page.locator('#saveTools details > summary').click()
+        row = page.locator('#slots .row').nth(1)
         load = row.get_by_text('Load', exact=True)
         if load.is_enabled():
             load.click()

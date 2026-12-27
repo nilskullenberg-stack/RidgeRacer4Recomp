@@ -1,0 +1,149 @@
+# Web 3.7.0
+
+The [public player](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
+takes the matching US BIN and CUE. No index files or installation are needed.
+If an offline copy still shows the old version, open the player while online,
+close all its tabs and reopen it. Clearing browser storage removes saves.
+
+## Set up a MacBook
+
+1. On an 8 GB Mac, start in [Low-memory mode](https://r4-web-launcher-97.bluishcypress64.chatgpt.site/?worker=1).
+   The CPU runs in a dedicated worker. The disc cache is limited to 4 MiB.
+   Try **Balanced** or **Retina**. Both start at 2× internal resolution.
+   Retina upscales the result on the GPU when WebGL 2 is available.
+   Compare with **Ultra** only if you have headroom. It draws four times as
+   many internal pixels as 2×. Movies keep their native resolution.
+2. In a race, save your progress. Run **Graphics → Optimize My Mac** in
+   the foreground. A saved slot makes runs more comparable. Choosing one
+   reloads it for each scale and replaces unsaved progress. Live tests
+   measure whatever scene you drive through. The extended test applies a
+   passing scale and keeps a recommendation for the selected scene and
+   player mode. Open a menu to stop the test.
+3. Run **Stress test** for 30 seconds, 2 minutes or 5 minutes on the busiest
+   section. Use **Download report** and **Compare results** to check another
+   setup. Keep the same slot, scene, player mode and graphics settings.
+   A report contains timing samples and configuration, without the disc or
+   snapshot. A short run may miss slowdowns later in the session.
+4. If settings are causing trouble, open [safe mode](https://r4-web-launcher-97.bluishcypress64.chatgpt.site/?safe=1).
+   It starts at 1× and keeps the main graphics settings temporary. It still
+   uses the normal save database. Return to the regular URL to restore the
+   usual graphics settings.
+
+## Read the meter
+
+Simulation speed near 100% is the goal. The counter includes identical
+frames reused by the player. The extra submitted FPS estimate in the
+report excludes those. Neither value measures unique game animation frames.
+At 59.94 Hz a tick takes about 16.7 ms.
+
+Open **Graphics → Advanced → Performance, audio and accessibility**.
+
+- **Profile drawing and CPU cache** adds timing overhead. Turn it on briefly.
+  Raster time is part of Work. Other work includes the interpreter and device
+  emulation. Draw covers presentation, including the time spent submitting
+  the frame. It cannot measure asynchronous GPU completion.
+- **Two-way instruction cache** is an experiment for the disc-only player.
+  It lets two decoded blocks share an index. Compare conflicts and secondary
+  hits, then rerun the same scene with profiling off. A hit still checks
+  instruction words against memory. Keep the default unless your test improves.
+- **Output reserve** sets a floor on the adaptive AudioWorklet target.
+  Responsive uses 18 ms, Adaptive 28 ms and Extra cushion 72 ms. Observed
+  callback gaps can raise the target up to 120 ms. The player sends 2,048
+  stereo frames at a time, so actual queue lengths can exceed the target.
+  A source gap indicates the emulation side ran short of samples. An output
+  gap indicates the worklet ran dry. The two may overlap. Try extra cushion
+  for occasional output gaps. For sustained low speed, compare 1× with
+  2× and check Work. Buffering cannot recover missing simulation time.
+
+Drag the meter to a corner or choose a compact display. Option or Alt with
+1, 2 or 3 selects Performance, Balanced or Retina. Hold Option or Alt with B
+to compare native output. F2 opens the menu even with the toolbar hidden.
+
+## Save protection and controllers
+
+- Keep important progress in a manual slot. Under **Backups & storage**,
+  rename, pin or download it. A .r4save file contains your private state.
+  Import your own backups into an empty manual slot. The player checks the
+  structure, SHA-256 checksum and running snapshot header. A checksum detects
+  accidental damage. It cannot establish who created a file.
+- Option or Alt + S makes a quick save. Option or Alt + L loads the latest
+  rotating save. Optional autosaves every 2, 5 or 10 minutes share those three
+  slots. Saving before loading uses a separate recovery slot. Loading the
+  recovery slot and benchmark replays skip this step. Loading still requires
+  the HLE scheduler.
+- In **Controls**, select two controllers, keyboard vs controller or shared
+  keyboard. Then choose Two Player Battle in the game. The 1× split-screen
+  shortcut only adjusts graphics. Click **Controller setup & live test** to
+  assign a port, save one of four driver profiles, remap buttons or tune the
+  stick. Steering produces digital directions and the D-pad takes priority.
+  Menu navigation and gear-button vibration are optional. Vibration depends
+  on the browser and controller.
+
+## Engineering coverage
+
+This extends the [previous implementation and benchmark notes](WEB36.md).
+The roadmap groups below distinguish shipped work from experiments.
+
+| Area | Changes and boundaries |
+| --- | --- |
+| CPU and scheduling | Optional second cache way, conflict counters and regression tests for both modes. No guest JIT, new idle-loop assumptions, PGO, JSPI or blanket Asyncify exclusions. |
+| Graphics and memory | Worker WebGL 2 output, changed-region buffer reuse, fewer texture preview transfers, scale buffer reuse, and SIMD shortcuts for transparent and opaque pixels. Software still draws polygons. Fractional output, sharpening and mip selection cannot recover culled geometry. No new high-resolution textures are bundled. |
+| Audio | Transferable stereo buffer recycling, adaptive reserve choices, device-change handling, separate source and output metrics and optional device latency estimate. The SDL fallback remains available. No shared-memory requirement. |
+| Measurement | Resolution cost estimates, rollback of unsuccessful trials, scene and mode recommendations, stress tests, pacing statistics and report comparison. No inference of temperature or CPU core assignment. |
+| Launcher and access | Quick start, loading feedback, offline status, local cover rotation, safe mode, shortcuts, high contrast, adjustable counter and toolbar. |
+| Saves and input | Rotating and recovery slots, local backup management, controller profiles, remapping, live test, menu navigation and split-screen setup. Online play is outside this release. |
+
+Validation used Chromium and Node on Linux with synthetic data. Retail disc
+playback, physical controllers, Safari, ProMotion and sustained thermal
+behavior on M2–M4 MacBooks remain unverified.
+
+## Measurements
+
+The renderer comparison used the same Web 3.7 runtime and test harness
+with only `hires.h` swapped between versions. The table shows median
+milliseconds per synthetic frame from four Node runs per version in
+ABBA ABBA order, A being the old header. Lower is better. Rendered
+digests matched. The separate reference check also matched the pinned
+renderer from 1× through 4×, including native VRAM and dirty rows.
+
+| Internal scale | Mixed 3.6.4 | Mixed 3.7 | Filtered 3.6.4 | Filtered 3.7 | Blended triangle 3.6.4 | Blended triangle 3.7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2× | 4.19 | 4.25 | 14.31 | 14.60 | 2.96 | 2.81 |
+| 3× | 7.85 | 7.25 | 25.06 | 26.31 | 5.48 | 4.85 |
+| 4× | 10.79 | 10.48 | 39.58 | 39.54 | 9.05 | 8.52 |
+
+Blended triangles improved in all three comparisons. The scaled sprite
+case went from 1.75 to 1.93 ms at 2×, 1.94 to 1.71 at 3× and 2.14 to
+2.21 at 4×. Timing varied in both directions. A full filtered frame at
+4× still consumed more than twice the 16.7 ms budget in this workload.
+
+The browser comparison used the complete staged players in headless
+Chromium with software graphics, one run of six measured intervals per
+version. CPU is browser thread time in milliseconds per emulated tick.
+FPS and speed are medians. Gaps and drops are totals in milliseconds.
+The busy loop exercises movie timing with a simulated 3× CPU slowdown.
+The 4× test draws a small uniform quad with bilinear filtering enabled.
+Neither benchmark runs a retail race. Variability across runs can exceed
+differences between builds.
+
+| Synthetic disc | Version | FPS | Speed | CPU | Gaps | Drops |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Busy loop | 3.6.4 | 54.85 | 91.52% | 17.02 | 0 | 0 |
+| Busy loop | 3.7.0 | 57.75 | 96.35% | 15.60 | 5.80 | 0 |
+| 4× quad | 3.6.4 | 58.50 | 97.59% | 13.28 | 2.90 | 0 |
+| 4× quad | 3.7.0 | 59.73 | 99.64% | 12.37 | 0 | 0 |
+
+The test checked about 112,940 interpreted instructions per tick with
+Movie Assist active and 284,970 in the quad test. Both runs used the
+default one-way cache. The new busy run recorded a brief audio gap, so
+these results do not establish that audio starvation is fixed.
+
+To repeat the browser runs on a staged player, set STAGE to its directory.
+
+```sh
+python3 web/test-disc-only.py "$STAGE" --benchmark busy --assist --cpu-throttle 3
+python3 web/test-disc-only.py "$STAGE" --benchmark quads --bilinear --scale 4
+python3 web/test-worker.py "$STAGE"
+python3 web/test-worker.py "$STAGE" --sdl
+python3 web/test-offline.py "$STAGE"
+```

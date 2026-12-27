@@ -36,6 +36,7 @@ Module['presenter'] = (() => {
   }
 
   function overlay() {
+    if (Module.workerOutput) return Module.workerOutput;
     const canvas = document.createElement('canvas');
     canvas.hidden = true;
     canvas.setAttribute('aria-hidden', 'true');
@@ -216,7 +217,10 @@ Module['presenter'] = (() => {
   }
 
   function fallback() {
-    if (visible) engine.canvas.hidden = true;
+    if (visible) {
+      if (Module.workerOutput) postMessage({type:'r4.surface', visible:false});
+      else engine.canvas.hidden = true;
+    }
     visible = false;
     return false;
   }
@@ -253,7 +257,7 @@ Module['presenter'] = (() => {
         });
       } else if (backend === 'webgpu' || backend === 'webgl2') startGL();
     }
-    if (engine) engine.canvas.style.filter = Module.canvas.style.filter;
+    if (engine && !Module.workerOutput) engine.canvas.style.filter = Module.canvas.style.filter;
   }
 
   // Compare exact packed pixels. Find the first and last changed rows,
@@ -329,7 +333,9 @@ Module['presenter'] = (() => {
         width = w;
         height = h;
         stride = pitch/4;
-        shadow = new Uint32Array(stride*h);
+        // Retain the high-water buffer across smaller modes. First always
+        // uploads the complete current frame, including after a pitch change.
+        if (!shadow || shadow.length < stride*h) shadow = new Uint32Array(stride*h);
         bytes = new Uint8Array(shadow.buffer);
         engine.resize();
       }
@@ -355,8 +361,11 @@ Module['presenter'] = (() => {
       engine.draw();
       ++totals.frames;
       if (!visible) {
-        canvas.style.filter = Module.canvas.style.filter;
-        canvas.hidden = false;
+        if (Module.workerOutput) postMessage({type:'r4.surface', visible:true});
+        else {
+          canvas.style.filter = Module.canvas.style.filter;
+          canvas.hidden = false;
+        }
         visible = true;
       }
       redraw = false;

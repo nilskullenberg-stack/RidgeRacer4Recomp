@@ -19,11 +19,19 @@ async function readTrack(file, status) {
   const chunkSize = 8 * 1024 * 1024;
   if (file.size <= chunkSize) return new Uint8Array(await file.arrayBuffer());
   const bytes = new Uint8Array(file.size);
+  const progress = status.parentNode.querySelector('progress');
+  const start = performance.now();
+  progress.hidden = false;
+  progress.max = file.size;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    status.textContent = 'Loading ' + file.name + ' · ' + Math.floor(offset * 100 / file.size) + '%';
+    const elapsed = (performance.now()-start)/1000;
+    const eta = elapsed > .4 && offset > 0 ? ' · About ' + Math.ceil(elapsed*(file.size-offset)/offset) + ' s left' : '';
+    status.textContent = 'Loading ' + file.name + ' · ' + Math.floor(offset * 100 / file.size) + '%' + eta;
     const part = file.slice(offset, offset + chunkSize);
     bytes.set(new Uint8Array(await part.arrayBuffer()), offset);
+    progress.value = offset + part.size;
   }
+  progress.hidden = true;
   return bytes;
 }
 
@@ -53,7 +61,7 @@ function showDiscPicker(retry, ready) {
         <input type="file" accept=".bin,.cue" multiple>
       </label>
       <small>One <b>.CUE</b> file and all matching <b>.BIN</b> tracks</small>
-      <div role="status"></div>`;
+      <progress aria-label="Disc loading progress" hidden></progress><div role="status"></div>`;
     const input = area.querySelector('input');
     const status = area.querySelector('[role=status]');
     if (retry) status.textContent = 'Unable to open that disc. Check the files and try again.';
@@ -90,7 +98,9 @@ function showDiscPicker(retry, ready) {
                                   m => m[1] || m[2]);
         if (!tracks.length || tracks.some(name =>
             !bins.some(f => f.name.toLowerCase() === name.toLowerCase()))) {
-          throw new Error('Select every BIN named in the CUE.');
+          const missing = tracks.find(name => !bins.some(f => f.name.toLowerCase() === name.toLowerCase()));
+          throw new Error('Select every BIN named in the CUE.' +
+            (missing ? ' Missing ' + missing.slice(0,160) : ' This CUE has no track names.'));
         }
         // MEMFS is case-sensitive even when the source computer is not.
         // Use the spelling in the CUE, and reject path components.
@@ -107,7 +117,8 @@ function showDiscPicker(retry, ready) {
             /^\s*INDEX\s+01\s+00:00:00\s*$/im.test(cue)) {
           const track = bins[0];
           if (track.size !== 621421920)
-            throw new Error('Expected a 621,421,920-byte US BIN. Check that the copy finished.');
+            throw new Error('Expected a 621,421,920-byte US BIN. This file has ' +
+              track.size.toLocaleString('en-US') + ' bytes. Check that the copy finished.');
           const offset = 16 * 2352 + 25;
           if (await track.slice(offset, offset + 5).text() !== 'CD001')
             throw new Error('Cannot read the disc header. Check your US BIN and CUE.');
@@ -134,6 +145,7 @@ function showDiscPicker(retry, ready) {
         if (!document.getElementById('panel').open) Module.canvas.focus();
         resolve('/disc/' + cues[0].name);
       } catch (error) {
+        area.querySelector('progress').hidden = true;
         if (writing) clearDisc();
         status.textContent = error.message || 'Unable to read the files. Please try again.';
         input.disabled = false;
@@ -243,11 +255,11 @@ function showDiscPicker(retry, ready) {
   const aa = byId('gpuAA'), dither = byId('gpuDither');
   let profile = '';
   if (byId('memoryMode') && streaming) {
-    for (const el of [backend, outputScale, sharp, aa, dither, byId('retina'), byId('retinaPlus')])
-      el.disabled = true;
+    // Use a second OffscreenCanvas for WebGL, leaving SDL's context intact.
+    if (backend) backend.querySelector('[value="webgpu"]').disabled = true;
     byId('memoryMode').textContent = 'Standard mode ↗';
     byId('memoryMode').href = './';
-    byId('gpuStatus').textContent = 'Streaming uses standard output. Switch to standard mode for GPU upscaling.';
+    byId('gpuStatus').textContent = 'Streaming supports WebGL 2 with automatic standard fallback.';
   }
   const presets = {
     automatic: [3, 0, true], battery: [1, 1, false], retina: [2, 0, true], retinaPlus: [3, 0, true],
@@ -286,7 +298,8 @@ function showDiscPicker(retry, ready) {
         sources.delete(sources.keys().next().value);
         pageList.remove(0);
       }
-      sources.set(key, source.slice());
+      // Worker previews already own their transferred buffers.
+      sources.set(key, streaming && !target.length ? source : source.slice());
       pageList.add(new Option(key, key));
       byId('savePage').disabled = false;
     }
@@ -383,7 +396,7 @@ function showDiscPicker(retry, ready) {
   function setVideo(value) {
     profile = Object.hasOwn(presets, value.profile) ? value.profile : '';
     if (backend) {
-      backend.value = !streaming && ['webgl2','webgpu'].includes(value.backend) ? value.backend : 'off';
+      backend.value = ['webgl2','webgpu'].includes(value.backend) && !(streaming && value.backend === 'webgpu') ? value.backend : 'off';
       outputScale.value = [1.5,2,2.5,3,4].includes(value.outputScale) ? value.outputScale : 4;
       sharp.value = value.sharp ?? 35;
       aa.checked = !!value.aa;
@@ -447,11 +460,16 @@ function showDiscPicker(retry, ready) {
     if (backend) {
       Object.assign(values, {profile, backend:backend.value, outputScale:+outputScale.value,
         sharp:+sharp.value, aa:aa.checked, dither:dither.checked});
-      for (const el of [outputScale, sharp, aa, dither]) el.disabled = streaming || backend.value === 'off';
+      for (const el of [outputScale, sharp, aa, dither]) el.disabled = backend.value === 'off';
       if (!streaming && backend.value === 'off')
         byId('gpuStatus').textContent = 'Choose WebGL 2 or WebGPU to upscale the picture. Internal scale controls 3D detail.';
       byId('sharpValue').value = sharp.value + '%';
-      Module.presenter?.configure({...values, scale:values.outputScale, sharp:values.sharp / 100});
+      const options = {backend:values.backend, scale:values.outputScale, sharp:values.sharp / 100,
+        aa:values.aa, dither:values.dither};
+      if (streaming) {
+        Module.outputOptions = options;
+        Module.sendOutput?.(options);
+      } else Module.presenter?.configure(options);
     }
     byId('raster').hidden = !scanlines.checked;
     byId('meter').hidden = !showMeter.checked || !byId('meter').textContent;
@@ -470,14 +488,15 @@ function showDiscPicker(retry, ready) {
       : pending ? 'Switching to ' + Module.requestedScale + '×…'
       : runningScale ? 'Active resolution · ' + runningScale + '×' : 'Starts at ' + size + '×. You can change it during play.';
     if (revision) note += ' · Build ' + revision;
-    try { localStorage.setItem(videoKey, JSON.stringify(values)); }
+    if (Module.safeMode) note += ' · Temporary settings';
+    try { if (!Module.safeMode) localStorage.setItem(videoKey, JSON.stringify(values)); }
     catch { note += ' Browser storage unavailable.'; }
     byId('videoNote').textContent = note;
   }
   try {
     const saved = JSON.parse(localStorage.getItem(videoKey)) || {};
     if (saved.edge === undefined) saved.edge = localStorage.getItem('r4.edge') === '1';
-    setVideo(saved);
+    setVideo(Module.safeMode ? {scale:1, flags:1, volume:saved.volume} : saved);
   } catch { setVideo({}); }
   for (const control of [backend, outputScale, sharp, aa, dither, scale, lod, ...filters])
     control?.addEventListener('change', () => { profile = ''; updateVideo(); });
@@ -594,19 +613,47 @@ function showDiscPicker(retry, ready) {
   byId('controls').onclick = byId('keyTab').onclick = () => showPage('key');
   byId('graphics').onclick = byId('videoTab').onclick = () => showPage('video');
 
-  // Fetch large snapshots on demand. Commit the small preview,
-  // bytes and timestamp together so a failed overwrite retains the old save.
-  const result = byId('result');
-  const paths = [];
-  const dates = [], previews = [];
-  let database, busy, command = 0, canLoad = false;
-  function drawSlots() { perf.slots(paths,dates,canLoad && !busy, i=>requestState(i,true));
-    const list = byId('slots');
+  // Keep the original IndexedDB stores and numeric timestamps so older
+  // players can still open manual slots. Quick/recovery saves have private
+  // database keys and use slot zero only as temporary runtime transport.
+  const result = byId('result'), manage = byId('manageSlot');
+  const paths = [], dates = [], previews = [], details = [];
+  const quick = [], before = byId('keepBeforeLoad'), auto = byId('autoSave');
+  let database, busy, command = 0, canLoad = false, manual, recovery, timer;
+  const runtimeSlot = i => i < manual ? i : 0;
+  const slotTitle = i => i === recovery ? 'Before load' :
+    i >= manual ? 'Quick ' + (i - manual + 1) : 'Slot ' + (i + 1);
+  const slotLabel = i => (details[i]?.pin ? '★ ' : '') + slotTitle(i) +
+    (details[i]?.name ? ' · ' + details[i].name : '');
+  const newest = () => quick.filter(i => dates[i]).sort((a,b) => dates[b] - dates[a])[0];
+  function updateTools() {
+    const i = manage.selectedIndex < 0 ? -1 : Number(manage.value);
+    manage.disabled = byId('deleteSlot').disabled = byId('exportSlot').disabled = i < 0;
+    byId('renameSlot').disabled = byId('pinSlot').disabled = i < 0 || i >= manual;
+    byId('pinSlot').textContent = details[i]?.pin ? 'Unpin' : 'Pin';
+    byId('quickLoad').disabled = !canLoad || newest() == null;
+    before.disabled = !canLoad;
+  }
+  manage.onchange = updateTools;
+  function drawSlots() {
+    perf.slots(paths.slice(0,manual), dates, canLoad && !busy, i => requestState(i,true,true));
+    byId('saveTools').disabled = !!busy;
+    const list = byId('slots'), selection = manage.value;
     list.replaceChildren();
-    paths.forEach((path, i) => {
+    manage.replaceChildren();
+    const order = paths.map((_,i) => i).filter(i => i < manual || dates[i]);
+    order.sort((a,b) => Number(!!details[b]?.pin) - Number(!!details[a]?.pin));
+    let total = 0, unknown = 0;
+    for (const i of order) {
       const row = document.createElement('div');
       row.className = 'row';
       const label = document.createElement('span');
+      label.style.overflowWrap = 'anywhere';
+      if (dates[i]) {
+        manage.add(new Option(slotLabel(i), String(i)));
+        if (details[i]?.size) total += details[i].size;
+        else ++unknown;
+      }
       if (previews[i]) {
         const img = new Image();
         img.loading = 'lazy';
@@ -615,12 +662,12 @@ function showDiscPicker(retry, ready) {
         img.src = previews[i];
         row.append(img);
       }
-      label.textContent = 'Slot ' + (i + 1);
+      label.textContent = slotLabel(i);
       const date = document.createElement('small');
       date.textContent = dates[i] ? new Date(dates[i]).toLocaleString() : 'Empty';
       label.append(date);
       row.append(label);
-      for (const load of [false, true]) {
+      for (const load of i < manual ? [false,true] : [true]) {
         const button = document.createElement('button');
         button.textContent = load ? 'Load' : 'Save';
         button.disabled = !!busy || (load && (!dates[i] || !canLoad));
@@ -628,41 +675,219 @@ function showDiscPicker(retry, ready) {
         row.append(button);
       }
       list.append(row);
-    });
-    if (!canLoad) result.textContent += ' Loading requires the HLE scheduler.';
+    }
+    if (dates[selection]) manage.value = selection;
+    byId('slotStorage').textContent = manage.length + ' saved · ' + (total/1048576).toFixed(2) +
+      ' MiB of snapshots' + (unknown ? ' plus ' + unknown + ' older saves of unknown size' : '');
+    updateTools();
   }
-  function finishState(message,ok=false) { if (busy?.load) perf.loaded(busy.i, ok);
-    busy = null;
+  let noticeTimer;
+  function reportState(message) {
     result.textContent = message;
+    if (panel.open || !busy) return;
+    const status = byId('photoStatus');
+    if (!status) return;
+    clearTimeout(noticeTimer);
+    status.textContent = message;
+    noticeTimer = setTimeout(() => { if (status.textContent === message) status.textContent = ''; }, 3500);
+  }
+  function finishState(message, ok=false) {
+    if (busy?.load) perf.loaded(busy.i, ok);
+    reportState(message);
+    busy = null;
     drawSlots();
   }
-  function requestState(i, load) {
-    if (busy) return;
-    if (!load && dates[i] && !window.confirm('Replace the save in slot ' + (i + 1) + '?')) return;
-    busy = {i, load};
-    result.textContent = load ? 'Loading…' : 'Saving…';
+  function requestState(i, load, replay=false) {
+    if (busy || !database || (load && (!canLoad || !dates[i]))) return;
+    if (!load && i < manual && dates[i] && !confirm('Replace ' + slotLabel(i) + '?')) return;
+    // Do not take a recovery snapshot on a benchmark replay or when
+    // loading recovery itself. Only proceed after a successful commit.
+    const protect = load && !replay && before.checked && i !== recovery;
+    busy = {i:protect ? recovery : i, load:load && !protect, after:protect ? i : undefined};
+    result.textContent = protect ? 'Backing up progress…' : load ? 'Loading…' : 'Saving…';
     drawSlots();
-    if (!load) {
-      command = i + 1;
+    if (!busy.load) {
+      command = runtimeSlot(busy.i) + 1;
       return;
     }
-    try {
-      const read = database.transaction('data').objectStore('data').get(paths[i]);
-      read.onerror = () => finishState('Could not read this save.');
-      read.onsuccess = async () => {
-        try {
-          let snapshot = read.result;
-          if (snapshot?.gzip) {
-            const stream = snapshot.gzip.stream().pipeThrough(new DecompressionStream('gzip'));
-            snapshot = new Uint8Array(await new Response(stream).arrayBuffer());
-          }
-          if (!snapshot?.length) throw new Error('Missing snapshot');
-          FS.writeFile(paths[i], snapshot, {canOwn: true});
-          command = -(i + 1);
-        } catch { finishState('Could not prepare this save.'); }
-      };
-    } catch { finishState('Storage unavailable. Reload to retry.'); }
+    readSnapshot(i).then(snapshot => {
+      const target = runtimeSlot(i);
+      FS.writeFile(paths[target], snapshot, {canOwn:true});
+      command = -(target + 1);
+    }).catch(() => finishState('Could not read this save. Check site storage and reload.'));
   }
+  async function readSnapshot(i) {
+    const tx = database.transaction(['data','dates']);
+    const stamp = tx.objectStore('dates').get(paths[i]);
+    const read = tx.objectStore('data').get(paths[i]);
+    let bytes = await new Promise((resolve,reject) => {
+      tx.oncomplete = () => stamp.result === dates[i] ? resolve(read.result) : reject();
+      tx.onabort = reject;
+    });
+    if (bytes?.gzip) {
+      const stream = bytes.gzip.stream().pipeThrough(new DecompressionStream('gzip'));
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    if (!bytes?.length) throw Error('Missing save');
+    return bytes;
+  }
+  // Verify the timestamp inside the same transaction as every write.
+  // A second tab must not silently replace newer progress or its preview.
+  function commitSlot(i, meta, bytes, message) {
+    const path = paths[i], remove = meta === null;
+    const stamp = remove ? undefined : bytes ? Math.max(Date.now(), (dates[i] || 0)+1) : dates[i];
+    const preview = remove ? null : bytes ? busy.preview : previews[i];
+    let reason = 'Could not store the save. Check available browser storage.';
+    try {
+      const tx = database.transaction(['data','dates'],'readwrite');
+      tx.onabort = () => finishState(reason);
+      tx.oncomplete = () => {
+        dates[i] = stamp;
+        previews[i] = preview;
+        details[i] = meta;
+        if (busy.after != null) {
+          const next = busy.after;
+          busy = null;
+          return requestState(next,true,true);
+        }
+        finishState(message);
+        if (stamp) { manage.value = String(i); updateTools(); }
+      };
+      const records = tx.objectStore('dates'), data = tx.objectStore('data');
+      const read = records.get(path);
+      read.onsuccess = () => {
+        if (read.result !== dates[i]) {
+          reason = 'Save changed in another tab. Reload to refresh the list.';
+          return tx.abort();
+        }
+        try {
+          if (remove) {
+            data.delete(path);
+            records.delete(path);
+            records.delete('preview:' + path);
+            records.delete('details:' + path);
+          } else {
+            if (bytes) {
+              data.put(bytes,path);
+              records.put(stamp,path);
+              if (preview) records.put({date:stamp,src:preview},'preview:' + path);
+              else records.delete('preview:' + path);
+            }
+            records.put({...meta, date:stamp},'details:' + path);
+          }
+        } catch { tx.abort(); }
+      };
+    } catch { finishState(reason); }
+  }
+  function editSlot(action) {
+    if (busy || manage.selectedIndex < 0) return;
+    const i = Number(manage.value);
+    const meta = {...details[i]};
+    if (action === 'delete') {
+      if (!confirm('Permanently delete ' + slotLabel(i) + ' from this browser?')) return;
+    } else if (action === 'pin') meta.pin = !meta.pin;
+    else {
+      const name = prompt('Save name (up to 28 characters)', meta.name || '');
+      if (name === null) return;
+      meta.name = name.trim().slice(0,28);
+    }
+    busy = {i};
+    drawSlots();
+    commitSlot(i, action === 'delete' ? null : meta, null, action === 'delete' ? 'Save deleted.' : 'Save updated.');
+  }
+  for (const action of ['delete','pin','rename']) byId(action + 'Slot').onclick = () => editSlot(action);
+
+  function quickSave() {
+    if (busy || perf.active(false)) return;
+    const i = quick.reduce((a,b) => (dates[a] || 0) <= (dates[b] || 0) ? a : b);
+    requestState(i,false);
+  }
+  function quickLoad() {
+    const i = newest();
+    if (busy || perf.active(false)) return;
+    if (i == null || !canLoad) return reportState('Quick load unavailable.');
+    if (confirm('Load ' + slotTitle(i) + '? This replaces current progress.')) requestState(i,true);
+  }
+  byId('quickSave').onclick = quickSave;
+  byId('quickLoad').onclick = quickLoad;
+  function scheduleSave() {
+    clearTimeout(timer);
+    if (!database || !Number(auto.value)) return;
+    timer = setTimeout(() => {
+      if (!document.hidden && !panel.open && document.hasFocus() && !Module.sourceSize?.[3]) quickSave();
+      scheduleSave();
+    }, Number(auto.value) * 60000);
+  }
+  auto.onchange = before.onchange = () => {
+    scheduleSave();
+    try { localStorage.setItem('r4.saveOptions', JSON.stringify([auto.value,before.checked])); } catch {}
+  };
+  window.addEventListener('keydown', event => {
+    if (!database || panel.open || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        !['KeyS','KeyL'].includes(event.code) || event.target.closest?.('input,select,textarea')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat) event.code === 'KeyS' ? quickSave() : quickLoad();
+  }, true);
+
+  // .r4save is the unmodified v5 snapshot followed by a SHA-256 checksum.
+  // Only import backups the player emitted. Never accept compressed outer
+  // files, unbounded sections or a partial state. The checksum detects
+  // damaged files and is not an authenticity check.
+  function validSnapshot(bytes) {
+    const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const word = pos => view.getUint32(pos,true);
+    if (bytes.length < 36 || word(0) !== 0x50535842 || word(4) !== 5 || word(28) !== 16) return false;
+    let offset = 36, mask = 0;
+    for (let n=0; n<16; ++n) {
+      if (offset+16 > bytes.length) return false;
+      const tag = word(offset), flag = word(offset+4), length = word(offset+8);
+      if (!tag || tag > 16 || flag > 1 || !length || word(offset+12) || (mask & (1<<tag))) return false;
+      mask |= 1<<tag;
+      offset += 16;
+      if (offset+length > bytes.length || (flag && (length < 5 || word(offset)>8388608))) return false;
+      offset += length;
+    }
+    return offset === bytes.length;
+  }
+  byId('exportSlot').onclick = async () => {
+    if (busy || manage.selectedIndex < 0) return;
+    const i = Number(manage.value);
+    busy = {i};
+    drawSlots();
+    try {
+      const bytes = await readSnapshot(i);
+      const digest = await crypto.subtle.digest('SHA-256',bytes);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([bytes,digest],{type:'application/octet-stream'}));
+      link.download = 'R4-' + slotTitle(i).replaceAll(' ','-') + '-' + dates[i] + '.r4save';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href),5000);
+      finishState('Backup download requested.');
+    } catch { finishState('Download failed. Try again from a secure browser tab.'); }
+  };
+  byId('importSlot').onchange = async event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file || busy) return;
+    const i = paths.findIndex((_,n) => n < manual && !dates[n]);
+    if (i < 0) return reportState('Import requires an empty manual slot.');
+    busy = {i,load:false};
+    drawSlots();
+    try {
+      if (!file.size || file.size > 16777216) throw Error();
+      const data = new Uint8Array(await file.arrayBuffer());
+      const snapshot = data.subarray(0,-32);
+      if (!validSnapshot(snapshot)) throw Error();
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',snapshot));
+      if (!digest.every((v,k) => v === data[snapshot.length+k])) throw Error();
+      // Generate a fresh header via the ordinary frame-boundary queue.
+      // Compare the ABI, codegen, entry point and BIOS before committing.
+      busy.imported = snapshot;
+      result.textContent = 'Checking compatibility…';
+      command = i+1;
+    } catch { finishState('Invalid or damaged backup. Choose a trusted .r4save file.'); }
+  };
   // IndexedDB owns the durable copy. Keep a MEMFS snapshot only while
   // the runtime needs it, even if all twelve slots are used in one session.
   function releaseSnapshot(i) {
@@ -672,6 +897,13 @@ function showDiscPicker(retry, ready) {
     register(i, path) { paths[i] = path; },
     ready(hle) {
       canLoad = !!hle;
+      manual = paths.length;
+      for (let n=1; n<=3; ++n) {
+        quick.push(paths.length);
+        paths.push('quick' + n + ':' + paths[0]);
+      }
+      recovery = paths.length;
+      paths.push('recovery:' + paths[0]);
       const unavailable = () => { result.textContent = 'Browser storage unavailable. Enable site storage and reload.'; };
       try {
         const open = indexedDB.open('r4.states', 1);
@@ -686,6 +918,8 @@ function showDiscPicker(retry, ready) {
           paths.forEach((path, i) => {
             const read = tx.objectStore('dates').get(path);
             read.onsuccess = () => { dates[i] = read.result; };
+            const meta = tx.objectStore('dates').get('details:' + path);
+            meta.onsuccess = () => { if (meta.result?.date === dates[i]) details[i] = meta.result; };
             const preview = tx.objectStore('dates').get('preview:' + path);
             preview.onsuccess = () => {
               const saved = preview.result;
@@ -694,14 +928,23 @@ function showDiscPicker(retry, ready) {
             };
           });
           tx.onabort = unavailable;
-          tx.oncomplete = () => finishState('Choose a slot. The game continues while this menu is open.');
+          tx.oncomplete = () => {
+            try {
+              const [interval, protect] = JSON.parse(localStorage.getItem('r4.saveOptions'));
+              if (['0','2','5','10'].includes(interval)) auto.value = interval;
+              before.checked = protect === true;
+            } catch {}
+            scheduleSave();
+            finishState(canLoad ? 'Choose a slot. The game continues while this menu is open.' :
+              'Loading requires the HLE scheduler.');
+          };
         };
       } catch { unavailable(); }
     },
     // Sample the last complete software frame only on save. A thumbnail
     // failure must never prevent the runtime from storing the snapshot.
     thumbnail(pixels, base, width, height) {
-      if (!busy || busy.load || !width || !height || base + width * height > pixels.length) return;
+      if (!busy || busy.imported || busy.load || !width || !height || base + width * height > pixels.length) return;
       try {
         const frame = document.createElement('canvas');
         frame.width = 128;
@@ -729,20 +972,25 @@ function showDiscPicker(retry, ready) {
       return next;
     },
     async complete(load, i, ok) {
-      if (!busy || busy.i !== i || busy.load !== !!load) return;
+      if (!busy || runtimeSlot(busy.i) !== i || busy.load !== !!load) return;
       if (!ok || load) releaseSnapshot(i);
       if (!ok) return finishState(load ? 'Load failed. Check game and build compatibility.' : 'Save failed.');
       if (load) {
-        return finishState('Loaded slot ' + (i + 1) + '.', true);
+        return finishState('Loaded ' + slotLabel(busy.i) + '.', true);
       }
       const failed = () => finishState('Could not store the save. Check available browser storage.');
-      let bytes, tx;
+      let bytes;
       try {
         // readFile owns the returned bytes. Drop the temporary runtime
         // file before compression and avoid a second full-size Blob copy.
         try { bytes = FS.readFile(paths[i]); }
         finally { releaseSnapshot(i); }
         if (!bytes?.length) return failed();
+        if (busy.imported) {
+          if (bytes.length < 28 || !busy.imported.subarray(0,28).every((v,k) => v === bytes[k]))
+            return finishState('This backup is incompatible with the current game or build.');
+          bytes = busy.imported;
+        }
         if (bytes.length > 65536 && typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined') {
           try {
             const stream = new ReadableStream({
@@ -752,25 +1000,11 @@ function showDiscPicker(retry, ready) {
             if (gzip.size < bytes.length) bytes = {gzip};
           } catch { /* Keep the original snapshot on compression failure. */ }
         }
-        const now = Date.now();
-        tx = database.transaction(['data', 'dates'], 'readwrite');
-        tx.onabort = failed;
-        tx.oncomplete = () => {
-          dates[i] = now;
-          previews[i] = busy.preview;
-          finishState('Saved slot ' + (i + 1) + ' on this device.');
-        };
-        tx.objectStore('data').put(bytes, paths[i]);
-        tx.objectStore('dates').put(now, paths[i]);
-        const key = 'preview:' + paths[i];
-        if (busy.preview) tx.objectStore('dates').put({date: now, src: busy.preview}, key);
-        else tx.objectStore('dates').delete(key);
-      } catch {
-        // A synchronous put failure can leave earlier writes queued.
-        // Roll back bytes, date and preview together before unlocking the UI.
-        if (tx) tx.abort();
-        else failed();
-      }
+        const dest = busy.i;
+        const meta = {...details[dest], size:bytes.gzip?.size || bytes.length};
+        const prefix = busy.imported ? 'Imported into ' : 'Saved ';
+        commitSlot(dest,meta,bytes,prefix + slotLabel(dest) + ' on this device.');
+      } catch { failed(); }
     }
   };
   panel.onclose = () => {
@@ -813,15 +1047,78 @@ function showDiscPicker(retry, ready) {
   const standardBits = [14,13,15,12,10,11,8,9,0,3,1,2,4,6,7,5];
   const actionMasks = new Map(actions.map((action, i) => [action, 1 << keyBits[i]]));
   let firstHeld = 0, secondHeld = 0;
-  function digital(pad) {
-    if (!pad) return 0;
+  const padSetup = byId('padSetup');
+  const padSide = byId('padSide'), padDevice = byId('padDevice');
+  const padNav = byId('padNav'), padMessage = byId('padMessage');
+  const padStorage = 'r4.gamepads.v1';
+  const buttonNames = {
+    generic: ['Bottom','Right','Left','Top','L1','R1','L2','R2','Select','Start','L3','R3'],
+    ps: ['Cross','Circle','Square','Triangle','L1','R1','L2','R2','Share','Options','L3','R3'],
+    xbox: ['A','B','X','Y','LB','RB','LT','RT','View','Menu','LS','RS']
+  };
+  const directions = ['D-pad up','D-pad down','D-pad left','D-pad right'];
+  function defaultDriver() {
+    return {style:'generic', dead:20, gain:100, buzz:false, map:standardBits.slice()};
+  }
+  const drivers = Array.from({length:4}, defaultDriver);
+  const selected = [0, 1], preferred = ['', ''];
+  const previousMask = [0, 0];
+  function driver(side) { return drivers[selected[side]]; }
+  function restoreDrivers() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(padStorage));
+      if (!saved) return;
+      padNav.checked = saved.nav === true;
+      saved.drivers?.slice(0, 4).forEach((v, i) => {
+        if (!v || !Object.hasOwn(buttonNames, v.style) ||
+            !Number.isInteger(v.dead) || v.dead < 0 || v.dead > 50 ||
+            !Number.isInteger(v.gain) || v.gain < 50 || v.gain > 200 ||
+            !Array.isArray(v.map) || v.map.length !== 16 || !standardBits.every(b => v.map.includes(b))) return;
+        drivers[i] = {style:v.style, dead:v.dead, gain:v.gain, map:v.map, buzz:v.buzz === true};
+      });
+      for (let i = 0; i < 2; i++) {
+        if ([0,1,2,3].includes(saved.selected?.[i])) selected[i] = saved.selected[i];
+        if (typeof saved.preferred?.[i] === 'string') preferred[i] = saved.preferred[i];
+      }
+    } catch { /* Keep the defaults on restricted storage. */ }
+  }
+  function rememberDrivers() {
+    try {
+      localStorage.setItem(padStorage, JSON.stringify({drivers, selected, preferred, nav:padNav.checked}));
+    } catch { padMessage.textContent = 'Changes apply only to this tab. Browser storage unavailable.'; }
+  }
+  async function vibrate(pad, test) {
+    const motor = pad?.vibrationActuator;
+    if (!motor?.playEffect) return;
+    let played = false;
+    try {
+      played = await motor.playEffect('dual-rumble', {
+        startDelay:0, duration:test ? 180 : 60, weakMagnitude:.5, strongMagnitude:.25
+      }) === 'complete';
+    } catch { /* Some browsers expose an actuator without dual-rumble. */ }
+    if (test) padMessage.textContent = played ? 'Vibration test complete.' : 'Vibration unavailable for this controller or browser.';
+  }
+  function digital(pad, side, preview = false) {
+    if (!pad) {
+      if (!preview) previousMask[side] = 0;
+      return 0;
+    }
+    const d = driver(side);
     let mask = 0;
-    for (let i = 0; i < standardBits.length; i++) {
-      if (pad.buttons[i]?.pressed) mask |= 1 << standardBits[i];
+    for (let i = 0; i < d.map.length; i++) {
+      if (pad.buttons[i]?.pressed) mask |= 1 << d.map[i];
     }
     const x = pad.axes[0], y = pad.axes[1];
-    if (!(mask & 0xa0)) mask |= x < -.5 ? 128 : x > .5 ? 32 : 0;
-    if (!(mask & 0x50)) mask |= y < -.5 ? 16 : y > .5 ? 64 : 0;
+    // The PSX port consumes direction bits. Adjust the crossover after
+    // removing the central deadzone. Default threshold stays at 0.5.
+    const dead = d.dead / 100, h = dead + (1 - dead) * 37.5 / d.gain;
+    const v = dead + (1 - dead) * .375;
+    if (!(mask & 0xa0)) mask |= x < -h ? 128 : x > h ? 32 : 0;
+    if (!(mask & 0x50)) mask |= y < -v ? 16 : y > v ? 64 : 0;
+    if (!preview) {
+      if (d.buzz && (mask & ~previousMask[side] & 0xc00)) vibrate(pad, false);
+      previousMask[side] = mask;
+    }
     return mask;
   }
   const noPads = [];
@@ -829,18 +1126,43 @@ function showDiscPicker(retry, ready) {
     let pads;
     try { pads = navigator.getGamepads?.(); } catch {}
     if (!pads) return noPads;
-    // Keep the other player's port stable when a controller disconnects.
+    // First keep connected ports, then recover a manually selected model.
+    // Identical controllers have no stable unique ID in the browser.
     for (let i = 0; i < 2; ++i) {
       const pad = pads[portIds[i]];
       if (!pad?.connected || pad.mapping !== 'standard') portIds[i] = null;
     }
-    for (let i = 0; i < pads.length && (portIds[0] === null || portIds[1] === null); ++i) {
-      const pad = pads[i];
-      if (!pad?.connected || pad.mapping !== 'standard' || portIds.includes(pad.index)) continue;
-      const free = portIds.indexOf(null);
-      if (free >= 0) portIds[free] = pad.index;
+    for (let pass = 0; pass < 2 && portIds.includes(null); pass++) {
+      for (const pad of pads) {
+        if (!pad?.connected || pad.mapping !== 'standard' || portIds.includes(pad.index)) continue;
+        const free = pass ? portIds.indexOf(null) : preferred.findIndex((id,i) =>
+          id && pad.id === id && portIds[i] === null);
+        if (free >= 0) portIds[free] = pad.index;
+      }
     }
     return pads;
+  }
+  // In mixed mode the first connected device drives the second virtual port.
+  const devicePort = () => players.value === 'pads' ? Number(padSide.value) : portIds[0] === null ? 1 : 0;
+  const editDriver = () => driver(Number(padSide.value));
+  const assignmentMenus = [];
+  function showDriver() {
+    const d = editDriver();
+    byId('padProfile').value = String(selected[Number(padSide.value)]);
+    byId('padStyle').value = d.style;
+    byId('padDead').value = d.dead;
+    byId('padGain').value = d.gain;
+    byId('padBuzz').checked = d.buzz;
+    byId('padDeadValue').textContent = d.dead + '%';
+    byId('padGainValue').textContent = d.gain + '%';
+    const names = buttonNames[d.style].concat(directions);
+    assignmentMenus.forEach((el,i) => {
+      if (el.dataset.style !== d.style) {
+        el.replaceChildren(...names.map((name, n) => new Option(name, String(n))));
+        el.dataset.style = d.style;
+      }
+      el.value = String(d.map.indexOf(keyBits[i]));
+    });
   }
   function describePads() {
     const pads = scanPads();
@@ -855,6 +1177,167 @@ function showDiscPicker(retry, ready) {
       : 'Choose Two Player Battle in the game menu.' + (mode === 'keys'
         ? ' P2 uses I J K L to move, U / O to accelerate and brake, P to confirm, Y for Triangle, 7 / 8 to shift, 9 / 0 for L2 / R2 and [ / ] for Select / Start. P2 takes priority on these keys.' : '');
     byId('padMap').hidden = mode === 'keys';
+    if (!padSetup) return;
+    byId('splitPreset').hidden = mode === 'solo';
+    padSetup.hidden = mode === 'keys';
+    padSide.disabled = mode !== 'pads';
+    if (padSide.disabled) padSide.value = mode === 'mixed' ? '1' : '0';
+    const pad = pads[portIds[devicePort()]];
+    padDevice.replaceChildren();
+    if (!pad) padDevice.add(new Option('Waiting for pad', ''));
+    for (const p of pads) {
+      if (p?.connected && p.mapping === 'standard') {
+        padDevice.add(new Option('Pad ' + (p.index + 1) + (p.id ? ' · ' + p.id : ''), String(p.index)));
+      }
+    }
+    padDevice.value = pad ? String(pad.index) : '';
+    padDevice.disabled = padDevice.length < 2;
+    byId('padTest').disabled = byId('padBuzz').disabled = !pad?.vibrationActuator?.playEffect;
+    padMessage.textContent = pad && byId('padTest').disabled ? 'Vibration unavailable for this controller or browser.' : '';
+    showDriver();
+  }
+  let panelChord = false;
+  if (padSetup) {
+    restoreDrivers();
+    for (const [i, action] of actions.entries()) {
+      const label = document.createElement('label'), pick = document.createElement('select');
+      pick.onchange = () => {
+        const map = editDriver().map, a = map.indexOf(keyBits[i]), b = Number(pick.value);
+        [map[a], map[b]] = [map[b], map[a]];
+        showDriver();
+        rememberDrivers();
+      };
+      assignmentMenus.push(pick);
+      label.append(action[0], pick);
+      byId('padBindings').append(label);
+    }
+    padSide.onchange = describePads;
+    padDevice.onchange = () => {
+      if (!padDevice.value) return;
+      const pads = scanPads(), pos = devicePort(), index = Number(padDevice.value);
+      if (pads[index]?.connected && pads[index].mapping === 'standard') {
+        if (portIds[1-pos] === index) portIds[1-pos] = portIds[pos];
+        portIds[pos] = index;
+        portIds.forEach((id,i) => { preferred[i] = pads[id]?.id || ''; });
+        rememberDrivers();
+      }
+      describePads();
+    };
+    byId('padProfile').onchange = e => {
+      selected[Number(padSide.value)] = Number(e.target.value);
+      showDriver();
+      rememberDrivers();
+    };
+    byId('padStyle').onchange = e => {
+      editDriver().style = e.target.value;
+      showDriver();
+      rememberDrivers();
+    };
+    for (const [key, id] of [['dead','padDead'], ['gain','padGain']]) {
+      byId(id).oninput = e => {
+        editDriver()[key] = Number(e.target.value);
+        byId(id + 'Value').textContent = e.target.value + '%';
+      };
+      byId(id).onchange = rememberDrivers;
+    }
+    byId('padBuzz').onchange = e => { editDriver().buzz = e.target.checked; rememberDrivers(); };
+    byId('padTest').onclick = () => vibrate(scanPads()[portIds[devicePort()]], true);
+    byId('padDefaults').onclick = () => {
+      drivers[selected[Number(padSide.value)]] = defaultDriver();
+      showDriver();
+      rememberDrivers();
+    };
+    byId('splitPreset').onclick = () => {
+      byId('performance').click();
+      byId('padGuide').textContent = 'Applied 1× Performance for split-screen. Choose Two Player Battle in the game menu.';
+    };
+
+    // Fixed physical menu buttons remain usable even with a custom racing map.
+    // Never activate save, upload or keyboard-binding controls from a gamepad.
+    let highlighted, lastButtons, nextPreview = 0;
+    function highlight(el) {
+      highlighted?.removeAttribute('data-pad-focus');
+      highlighted = el;
+      if (!el) return;
+      el.dataset.padFocus = '';
+      el.focus({preventScroll:true});
+      el.scrollIntoView({block:'center'});
+    }
+    padNav.onchange = () => { highlight(); rememberDrivers(); };
+    panel.addEventListener('pointerdown', () => highlight());
+    function navigate(pressed) {
+      if (pressed & 2) {
+        if (pending >= 0) { pending = -1; render(); }
+        else panel.close();
+        return;
+      }
+      if (!pressed || pending >= 0 || panel.classList.contains('comparing')) return;
+      const items = Array.from(panel.querySelectorAll('button,select,summary,input[type=range],input[type=checkbox]'))
+        .filter(el => !el.disabled && el.getClientRects().length &&
+          !el.closest('#statePage,#bindings,#benchmark') && el.id !== 'calibrate');
+      const current = document.activeElement, i = items.indexOf(current);
+      if (!items.length) return;
+      if (i < 0 || (pressed & 0x3000)) {
+        const next = i < 0 ? 0 : (i + ((pressed & 0x1000) ? -1 : 1) + items.length) % items.length;
+        highlight(items[next]);
+      } else if (pressed & 0xc000) {
+        const delta = (pressed & 0x4000) ? -1 : 1;
+        if (current.tagName === 'SELECT') {
+          let pos = current.selectedIndex + delta;
+          while (current.options[pos]?.disabled) pos += delta;
+          if (!current.options[pos]) return;
+          current.selectedIndex = pos;
+        } else if (current.type === 'range') {
+          if (delta > 0) current.stepUp(); else current.stepDown();
+        } else {
+          highlight(items[(i + delta + items.length) % items.length]);
+          return;
+        }
+        current.dispatchEvent(new Event('input', {bubbles:true}));
+        current.dispatchEvent(new Event('change', {bubbles:true}));
+      } else if (pressed & 1) current.click();
+    }
+    // Only run a separate controller poll while the modal is open.
+    function pollPanel(now) {
+      if (!panel.open) return;
+      poll = requestAnimationFrame(pollPanel);
+      if (document.hidden || !document.hasFocus()) { lastButtons = undefined; return; }
+      const preview = padSetup.open && !padSetup.hidden && !byId('keyPage').hidden;
+      if (!padNav.checked && (!preview || now < nextPreview)) return;
+      const pads = scanPads();
+      if (preview && now >= nextPreview) {
+        nextPreview = now + 65;
+        const pad = pads[portIds[devicePort()]];
+        if ((pad ? String(pad.index) : '') !== padDevice.value) describePads();
+        const out = byId('padLive');
+        let text = 'Waiting for controller';
+        if (pad) {
+          const mask = digital(pad, Number(padSide.value), true);
+          const labels = actions.filter((_,i) => mask & (1 << keyBits[i])).map(a => a[0]);
+          text = 'X ' + Math.round((pad.axes[0] || 0)*100) + '% · Y ' +
+            Math.round((pad.axes[1] || 0)*100) + '% · ' + (labels.join(' + ') || 'Neutral');
+        }
+        if (out.textContent !== text) out.textContent = text;
+      }
+      if (padNav.checked) {
+        let raw = 0;
+        for (const id of portIds) {
+          const pad = pads[id];
+          if (!pad) continue;
+          for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) raw |= 1 << i;
+        }
+        if (!(raw & 0xc00)) panelChord = false;
+        if (lastButtons !== undefined) navigate(raw & ~lastButtons);
+        lastButtons = raw;
+      } else lastButtons = undefined;
+    }
+    let poll;
+    new MutationObserver(() => {
+      cancelAnimationFrame(poll);
+      lastButtons = undefined;
+      if (panel.open) poll = requestAnimationFrame(pollPanel);
+      else highlight();
+    }).observe(panel, {attributes:true, attributeFilter:['open']});
   }
   if (players) {
     try {
@@ -879,11 +1362,26 @@ function showDiscPicker(retry, ready) {
           const pads = scanPads();
           const first = pads[portIds[0]];
           const other = pads[portIds[1]];
-          if (mode === 'mixed') two = digital(first || other);
+          if (padNav?.checked) {
+            const chord = p => p?.buttons[10]?.pressed && p.buttons[11]?.pressed;
+            if (chord(first) || chord(other)) {
+              if (!panelChord) queueMicrotask(() => {
+                if (!panel.open && document.hasFocus()) {
+                  showPage('key');
+                  byId('keyTab').focus();
+                }
+              });
+              panelChord = true;
+              Module.secondPad = mode === 'solo' ? -1 : 65535;
+              return 65535;
+            }
+            panelChord = false;
+          }
+          if (mode === 'mixed') two = digital(first || other, 1);
           else if (mode === 'pads') {
-            one = digital(first);
-            two = digital(other);
-          } else one |= digital(first || other);
+            one = digital(first, 0);
+            two = digital(other, 1);
+          } else one |= digital(first || other, 0);
         }
       }
       Module['secondPad'] = mode === 'solo' ? -1 : 65535 ^ two;
@@ -898,10 +1396,30 @@ function showDiscPicker(retry, ready) {
   }
   window.addEventListener('blur', release);
   document.addEventListener('visibilitychange', release);
+  let nativeHeld = false;
+  function endNative() {
+    if (nativeHeld) Module.compareNative = nativeHeld = false;
+  }
+  window.addEventListener('blur',endNative);
+  document.addEventListener('visibilitychange',endNative);
   function handle(event) {
     if (translated.has(event)) return;
     const {code, type, repeat} = event;
     const down = type === 'keydown';
+    if (!down && (code === 'KeyB' || code.startsWith('Alt'))) endNative();
+    if (byId('guide')?.open) return;
+    if (down && !repeat && event.altKey && !event.ctrlKey && !event.metaKey &&
+        !panel.open && byId('launch').hidden && !Module.benchmarkReplay &&
+        !held.has(code) && !event.target.closest?.('input,textarea,select')) {
+      const id = {Digit1:'performance',Digit2:'hd',Digit3:'retina'}[code];
+      if (id || code === 'KeyB') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (id) byId(id)?.click();
+        else Module.compareNative = nativeHeld = true;
+        return;
+      }
+    }
     if (code === 'F2' && (!panel.open || pending < 0)) {
       event.preventDefault();
       event.stopImmediatePropagation();

@@ -21,7 +21,7 @@ static inline int web_try_charge(CPUState *cpu) {
     return 1;
 }
 
-// A direct-mapped cache of short blocks. Only static decode results live
+// Short blocks with an optional second way for colliding PCs. Only static decode results live
 // here. The full PC tags the block (including segment for absolute jumps).
 // Each slot is validated against the live word on every visit, just before
 // use. This also catches writes from DMA, overlays, restores and earlier
@@ -35,6 +35,38 @@ typedef struct {
     uint32_t pc, valid;
     WebDecoded ops[WEB_BLOCK_SIZE];
 } WebBlock;
+
+// Counters are optional. Keep word checks even on a tag hit since DMA,
+// restores and writes inside the block can replace the next instruction.
+unsigned web_cache_mode, web_profile_cpu;
+unsigned web_cache_lookups, web_cache_conflicts, web_cache_second, web_cache_misses;
+static inline WebBlock *web_lookup(uint32_t pc) {
+    static WebBlock blocks[2][WEB_BLOCK_COUNT];
+    static unsigned char older[WEB_BLOCK_COUNT];
+    unsigned index = ((pc >> 2) ^ (pc >> 12)) & (WEB_BLOCK_COUNT - 1);
+    WebBlock *first = &blocks[0][index];
+    if (web_profile_cpu) web_cache_lookups++;
+    if (first->pc == pc) {
+        if (web_cache_mode) older[index] = 1;
+        return first;
+    }
+    if (web_profile_cpu && first->valid) web_cache_conflicts++;
+    WebBlock *choice = first;
+    if (web_cache_mode) {
+        WebBlock *second = &blocks[1][index];
+        if (second->pc == pc) {
+            if (web_profile_cpu) web_cache_second++;
+            older[index] = 0;
+            return second;
+        }
+        if (first->valid && (!second->valid || older[index])) choice = second;
+        older[index] = choice == first;
+    }
+    if (web_profile_cpu) web_cache_misses++;
+    choice->pc = pc;
+    choice->valid = 0;
+    return choice;
+}
 
 static __attribute__((noinline)) void web_decode(WebDecoded *d, uint32_t pc, uint32_t word) {
     unsigned op = op_field(word);
@@ -341,13 +373,8 @@ static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *
 static inline __attribute__((always_inline)) unsigned web_run_timed(
         CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t stop,
         unsigned budget, int *transfer, unsigned wait) {
-    static WebBlock blocks[WEB_BLOCK_COUNT];
     if (!budget || !web_can_start_run(pc)) return 0;
-    WebBlock *block = &blocks[((pc >> 2) ^ (pc >> 12)) & (WEB_BLOCK_COUNT - 1)];
-    if (block->pc != pc) {
-        block->pc = pc;
-        block->valid = 0;
-    }
+    WebBlock *block = web_lookup(pc);
     // No successful operation can suspend or change feature flags. Check
     // page/stop distances once. Guest tag and deadline checks stay per op.
     unsigned left = (4096 - (pc & 4095)) >> 2;

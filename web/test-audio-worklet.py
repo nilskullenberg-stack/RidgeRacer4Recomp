@@ -31,6 +31,11 @@ async function exercise() {
   }
   for (let i = 0; i < 1600; ++i) {time += 16.7; sink.request();}
   if (sink.targetMs !== 28) throw Error("Target did not decay");
+  Module.audioReserve = 72;
+  sink.request();
+  if (sink.targetMs < 72) throw Error("Reserve ignored");
+  Module.audioReserve = 28;
+  for (let i = 0; i < 800; ++i) {time += 16.7; sink.request();}
   delete performance.now;
   sink.push(block);
   const initial = sink.queueMs();
@@ -38,6 +43,7 @@ async function exercise() {
   const after = sink.queueMs(), missing = sink.takeMissing();
   const refill = sink.request();
   sink.push(block);
+  if (!sink.recycled) throw Error('Transferred packet did not return');
   for (let i = 0; i < 80 && sink.queueMs() > 0; ++i) await wait(10);
   return [Module.audioBackend, initial > 0, after === 0, missing > 0,
           refill > 0, sink.queueMs() === 0, sink.takeDropped() === 0];

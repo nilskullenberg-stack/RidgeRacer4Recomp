@@ -17,7 +17,17 @@ function verify(sink) {
   let seed = 42, gain = 0, used = 0, missed = 0, dropped = 0;
   const random = n => ((seed = (Math.imul(seed,1664525)+1013904223) >>> 0) >>> 8) % n;
   const fifo = [], reports = [];
-  sink.port.postMessage = report => reports.push(report);
+  let returned = 0;
+  sink.port.postMessage = (report, transfer) => {
+    if (transfer) {
+      assert.equal(transfer, report[3]);
+      for (const buffer of transfer) {
+        assert.equal(buffer.byteLength, 8192);
+        ++returned;
+      }
+    }
+    reports.push(report.slice(0,3));
+  };
   for (let step = 0; step < 4096; ++step) {
     if (step % 300 < 90 && step % 5 === 0) {
       const data = new Int16Array((step % 10 ? 2048 : 4095) * 2);
@@ -50,6 +60,7 @@ function verify(sink) {
     assert.equal(sink.fill, fifo.length / 2);
     assert.equal(sink.gain, gain);
   }
+  assert(returned > 0);
 }
 
 const current = __dirname + '/audio.js';
