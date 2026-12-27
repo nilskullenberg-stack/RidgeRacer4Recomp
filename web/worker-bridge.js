@@ -132,13 +132,38 @@ function startCpuWorker(Module, pickDisc) {
     worker?.terminate();
     return;
   }
+  // Transfer the second surface just once. The worker owns scanout
+  // and GPU uploads, so no full-frame messages cross the thread boundary.
+  let overlay, output, showing = false;
+  try {
+    overlay = document.createElement('canvas');
+    overlay.hidden = true;
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.style.pointerEvents = 'none';
+    output = overlay.transferControlToOffscreen();
+    Module.canvas.after(overlay);
+  } catch { overlay = output = null; }
+  Module.sendOutput = options => {
+    if (!output) return;
+    overlay.style.filter = Module.canvas.style.filter;
+    worker.postMessage({type:'r4.output', options});
+  };
+  Module.presenter = {
+    status: () => showing && Module.surfaceStats ? Module.surfaceStats :
+      {backend:'sdl',width:Module.canvas.width,height:Module.canvas.height},
+    captureCanvas() {
+      if (!showing) return Module.canvas;
+      worker.postMessage({type:'r4.redraw'});
+      return overlay;
+    }
+  };
   Module.cpuWorker = true;
   Module.webAudio?.attachWorker?.(worker);
   const snapshots = new Map(), paths = [];
   let stopped = false, reduce = 0, files, names;
   Module.streamDisc = (selection, aliases) => { files = selection; names = aliases; };
   Module.sendPack = pack => worker.postMessage({type:'r4.pack', pack});
-  const settings = ['masterVolume', 'requestedScale', 'videoFlags', 'movieAssist',
+  const settings = ['profileWork','twoWay','audioReserve','masterVolume', 'requestedScale', 'videoFlags', 'movieAssist',
                     'adaptiveAudio', 'preservePitch', 'compareNative'];
   const previous = {};
   function sync() {
@@ -185,6 +210,10 @@ function startCpuWorker(Module, pickDisc) {
         files = names = null;
         break;
       }
+      case 'r4.surface':
+        showing = data.visible;
+        if (overlay) overlay.hidden = !showing;
+        break;
       case 'r4.video': Module.activeVideo(...data.args); break;
       case 'r4.report':
         Object.assign(Module, data.stats);
@@ -209,8 +238,9 @@ function startCpuWorker(Module, pickDisc) {
       case 'r4.audio': connectSdlAudio(worker, data.frames, data.channels); break;
     }
   };
-  worker.postMessage({type:'r4.start', canvas,
-                      screen:{width:screen.width, height:screen.height}}, [canvas]);
+  worker.postMessage({type:'r4.start', canvas, output,
+                      screen:{width:screen.width, height:screen.height}}, output ? [canvas, output] : [canvas]);
+  if (Module.outputOptions) Module.sendOutput(Module.outputOptions);
   document.addEventListener('visibilitychange', sync);
   poll();
   // The picker owns IndexedDB. Transfer only the requested snapshot.

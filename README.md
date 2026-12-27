@@ -1,4 +1,4 @@
-# Ridge Racer Type 4 · Web 3.6
+# Ridge Racer Type 4 · Web 3.7
 
 **[Play in your browser](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)**
 
@@ -21,7 +21,7 @@ Use a Linux machine with an activated Emscripten SDK and the
 [required tools](web/README.md). Clone the release with Git.
 
 ```sh
-git clone --branch v3.6.4 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+git clone --branch v3.7.0 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
 cd RidgeRacer4Recomp
 mkdir -p input
 ```
@@ -48,11 +48,18 @@ scale from 1× to 4× during play. Use **Crisp** for a lighter 1× option.
 Try **Retina** for 2× rendering with GPU upscaling to 4× output.
 Choose **Automatic** to reduce effects and step down to 1× under load.
 On an 8 GB Mac, **Low-memory mode** streams tracks from local files and
-uses standard output. **Save player offline** caches just the player where
+can upscale with WebGL 2. **Save player offline** caches just the player where
 supported. Keep your disc files. Click the FPS meter for frame timing,
 active dimensions, speed and audio diagnostics.
 The [browser guide](web/README.md) covers the 12 save slots, remapping,
 audio and graphics. Saves live in your browser profile.
+
+**[Web 3.7 changes and measurements](web/WEB37.md)**
+
+Use **Graphics → Optimize My Mac** during a race to test internal
+resolutions. For two players, choose a pairing in **Controls** and enter
+the game's two-player mode. In **Save states → Backups & storage** you
+can download a slot, import your own backup or turn on autosaves.
 
 ## Project and distribution
 

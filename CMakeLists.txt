@@ -75,8 +75,8 @@ if(EMSCRIPTEN)
     -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536
     --shell-file "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
     "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/audio.js\""
-    "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/worker-bridge.js\""
     "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/presenter.js\""
+    "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/worker-bridge.js\""
     "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/performance.js\""
     "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/disc-picker.js\""
     "SHELL:--extern-pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/web/worker-runtime.js\""

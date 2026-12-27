@@ -1,10 +1,12 @@
 # Play locally
 
-Web 3.6 supports the US single-track disc (SLUS-00797). Use desktop Chrome
+Web 3.7 supports the US single-track disc (SLUS-00797). Use desktop Chrome
 or Chromium with WebAssembly SIMD enabled. The build steps target Linux.
 Use a fresh checkout so existing generated code and saves stay intact.
 
-## Web 3.6 · Quick setup
+See [Web 3.7 changes, measurements and remaining work](WEB37.md).
+
+## Web 3.7 · Quick setup
 
 - Start with **Balanced** on an M2. Try **Retina** for a sharper picture
   without paying for 4× software rasterization. **Retina Plus** starts at
@@ -21,7 +23,8 @@ Use a fresh checkout so existing generated code and saves stay intact.
   each look separately. Applying a look preserves audio and controls.
 - For less memory use, click **Low-memory mode** before selecting files.
   This opens a fresh page. A worker runs the CPU and keeps up to 4 MiB of
-  track data. Standard output replaces GPU processing in this mode.
+  track data. Retina can use WebGL 2 when OffscreenCanvas is supported.
+  WebGPU requires standard mode.
   Use **Standard mode** to return. Each mode stores its own preferences.
 - On supported secure hosts, **Save player offline** caches the player,
   two cover images and notices. After confirmation reopen the same URL.
@@ -370,8 +373,13 @@ context does not convert desktop GLSL shaders to GLSL ES.
 ## Browser menu
 
 Click **Save states** or press **F2** (also in fullscreen). The game keeps
-running. Save to one of 12 slots and wait for the saved confirmation before
+running. Save to one of 12 manual slots and wait for the saved confirmation before
 reloading. Load replaces current progress and requires the HLE scheduler.
+**Backups & storage** can export a slot, import a trusted .r4save into
+an empty slot or enable a backup before loading. Option or Alt + S and L
+save and load the latest rotating snapshot. Autosave shares these three
+slots. Download important saves before clearing site data.
+
 Open **Controls** to change physical keys. F2, F11 and Escape are reserved.
 
 Browser slots use IndexedDB on the current origin. Reopen the same site

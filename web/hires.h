@@ -264,6 +264,7 @@ static inline int web_span_safe(const RTarget *t, int y, int x, int end,
 
 static inline void web_shade4(uint16_t *dst, WebInt4 tex, WebFloat4 t, int neutral,
                               float ra, float ga, float ba, float rb, float gb, float bb) {
+    if (!wasm_v128_any_true((v128_t)tex)) return;
     WebInt4 pixel = tex & 0x7fff;
     if (!neutral) {
         WebInt4 r = web_trunc(ra + (rb-ra)*t);
@@ -273,9 +274,15 @@ static inline void web_shade4(uint16_t *dst, WebInt4 tex, WebFloat4 t, int neutr
               | (web_channel((((tex >> 5) & 31) * g) >> 4) << 5)
               | (web_channel((((tex >> 10) & 31) * b) >> 4) << 10);
     }
+    // Only read destination colors if the mask, STP or a transparent lane needs them.
+    const int blend = g_semi_trans_enabled && wasm_v128_any_true((v128_t)(tex >> 15));
+    if (!blend && !g_mask_check_bit && wasm_i32x4_all_true((v128_t)tex)) {
+        web_store4(dst, g_mask_set_bit ? pixel | 0x8000 : pixel);
+        return;
+    }
     WebInt4 old = (WebInt4)wasm_u32x4_extend_low_u16x8(wasm_v128_load64_zero(dst));
     // STP controls blending independently for each nonzero texel.
-    if (g_semi_trans_enabled) {
+    if (blend) {
         WebInt4 mixed = web_blend4(old, pixel, g_semi_trans_mode);
         pixel = (WebInt4)wasm_v128_bitselect((v128_t)mixed, (v128_t)pixel, (v128_t)(tex >= 32768));
     }

@@ -360,7 +360,25 @@ static void check_narrow(void) {
     puts("Narrow RAM access timing, signedness and fallback checks passed.");
 }
 
+static void check_collision(void) {
+    // Toggle bit 12 and the matching bit in the low word index.
+    const uint32_t a = 0x80071000, b = a ^ 0x1004;
+    web_profile_cpu = web_cache_mode = 1;
+    WebBlock *one = web_lookup(a);
+    one->valid = 1;
+    WebBlock *two = web_lookup(b);
+    assert(one != two);
+    two->valid = 1;
+    assert(web_lookup(a) == one && web_lookup(b) == two);
+    assert(web_cache_lookups == 4 && web_cache_second == 1 && web_cache_misses == 2);
+    // Turning the experiment off must never allow stale execution.
+    web_cache_mode = 0;
+    assert(web_lookup(b) == one && !one->valid);
+    web_profile_cpu = 0;
+}
+
 int main(void) {
+    check_collision();
     const uint32_t pc = 0x8007d8f4;
     uint32_t *tag = &g_psx_icache_tv[(pc & 0xffc) >> 2];
     *tag = pc;
@@ -533,6 +551,11 @@ int main(void) {
             }
         }
     }
+    check_runs();
+    check_pairs();
+    check_narrow();
+    check_movie();
+    web_cache_mode = 1;
     check_runs();
     check_pairs();
     check_narrow();
