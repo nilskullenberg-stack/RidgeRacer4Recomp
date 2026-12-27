@@ -100,7 +100,7 @@ static void compare(int s) {
     memset(output, 0, sizeof output);
     sw_render_display_hires(output,1280*4,969,482,313,225);
     printf("%dx %08x %08x %08x %08x\n", s, digest(pixels,sizeof pixels),
-           digest(g_hr,(size_t)g_hr_w*g_hr_h*2), digest(output,sizeof output),
+           g_hr ? digest(g_hr,(size_t)g_hr_w*g_hr_h*2) : 0, digest(output,sizeof output),
            digest(dirty,sizeof dirty));
 }
 
@@ -156,11 +156,11 @@ int main(void) {
     for (unsigned i = 0; i < 1024*512; ++i)
         input[i] = i%9 ? (uint16_t)((i*33504491u)>>8) : 0;
     sw_renderer_init(pixels);
-    for (int s = 2; s <= 4; ++s) compare(s);
+    for (int s = 1; s <= 4; ++s) compare(s);
     // Disabling rewind tracking also permits native SIMD on disjoint spans.
     // Repeat the same self-sampling, clipping and palette overlap tests.
     g_psx_vram_dirty_tracking = 0;
-    compare(2);
+    for (int s = 1; s <= 4; ++s) compare(s);
     sw_renderer_init(pixels);
     for (int s = 2; s <= 4; ++s) {
         sw_renderer_set_scale(s);
