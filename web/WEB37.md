@@ -147,3 +147,30 @@ python3 web/test-worker.py "$STAGE"
 python3 web/test-worker.py "$STAGE" --sdl
 python3 web/test-offline.py "$STAGE"
 ```
+
+## Web 3.7.2
+
+The SIMD sampler now inlines neighboring texture reads. The table shows
+median milliseconds per synthetic frame in Node, using the Wasm build
+of `web/test-hires.c` with four runs per version in ABBA ABBA order.
+Pixel digests matched. Small differences can include timing noise.
+
+| Scene | Web 3.7.1 | Web 3.7.2 |
+| --- | ---: | ---: |
+| 2× mixed | 4.67 | 5.15 |
+| 2× filtered | 15.67 | 15.12 |
+| 3× mixed | 8.50 | 8.52 |
+| 3× filtered | 33.15 | 28.54 |
+| 4× mixed | 15.35 | 13.94 |
+| 4× filtered | 54.96 | 48.23 |
+
+These are renderer timings on the test host. The 4× filtered scene
+still exceeds 16.7 ms before CPU emulation or browser presentation.
+
+The SDL fallback samples 16 pixels after a mismatch to defer new
+snapshots while motion continues. It still compares every pixel before
+reuse. Counting snapshot copies in 600 consecutive 640×480 frames with
+every pixel changing gave 300 copies before and one after. This is a
+best case for the sampling pattern. Local motion can miss all probes.
+Run `web/test-present-cache.cpp` to check motion, recapture, changes
+outside the probes and mode switches.

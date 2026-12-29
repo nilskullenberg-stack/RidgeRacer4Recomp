@@ -26,6 +26,21 @@ int main() {
         assert(!cache.reusable(screen, w, h-1, 0));
         assert(!hit());
     }
+    cache.reset();
+    std::memset(screen, 0, sizeof(screen));
+    auto movie = [&]() { return cache.reusable(screen, 320, 240, 0); };
+    for (int i = 0; i < 120; ++i) {
+        ++screen[(240 / 32) * 320 + 320 / 32];
+        assert(!movie());
+    }
+    assert(!movie()); // capture the first stable frame
+    assert(movie());
+    ++screen[0]; // change outside the probes
+    assert(!movie());
+    assert(!cache.reusable(screen, 640, 480, 1));
+    assert(!movie()); // samples changed with dimensions, recapture now
+    assert(!movie());
+    assert(movie());
     assert(!cache.reusable(screen, 2560, 1920, 0));
     puts("Scanout equality, changes, invalidation, size cap and repaint passed.");
 }
