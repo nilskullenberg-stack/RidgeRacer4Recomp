@@ -39,6 +39,14 @@ def check(root, folder, sdl):
         picker = page.locator('#pickArea.picker input')
         picker.wait_for(state='attached')
         assert page.evaluate('Module.cpuWorker && typeof Module.streamDisc === "function"')
+        # No continuous controls traffic before a disc has been selected.
+        page.evaluate("""() => {
+            window.polls = 0;
+            const read = Module.readPads;
+            Module.readPads = () => { ++window.polls; return read(); };
+        }""")
+        page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        assert page.evaluate('window.polls') == 0
         # Exercise reads straddling cache boundaries, interleaved tracks,
         # read-ahead, EOF, and an old page after eviction.
         page.workers[0].evaluate("""() => {
@@ -64,6 +72,10 @@ def check(root, folder, sdl):
             // Page zero from two tracks must remain distinct even after
             // repeated hits and after a partial final page is cached.
             check(0, 4);
+            check(2352, 2352);
+            check(2352, 2352);
+            check(n - 2352, 2352);
+            check(n - 2352, 2352);
             const before = stats.hits;
             for (let i=0; i<64; ++i) check(i * 128, 256);
             if (stats.hits !== before + 64 || stats.reads !== 3)
@@ -95,6 +107,7 @@ def check(root, folder, sdl):
             page.wait_for_timeout(1000)
         else:
             raise AssertionError('Worker did not display the synthetic green frame')
+        assert page.evaluate('window.polls') > 0
         stats = page.evaluate('Module.discCache')
         assert 0 < stats['cached'] <= 4 * 1024 * 1024, stats
         assert 0 < stats['bytes'] < (folder / 'demo.bin').stat().st_size, stats

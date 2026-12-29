@@ -225,6 +225,12 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
   box.insertAdjacentHTML('beforeend', `
 <details id="timingPanel">
   <summary>Frame timing</summary>
+  <div id="health" hidden>
+    <div><small>Speed</small><b id="healthSpeed"></b></div>
+    <div><small>Work + draw</small><b id="healthCost"></b></div>
+    <div><small>Audio gaps</small><b id="healthGaps"></b></div>
+  </div>
+  <p id="advice"></p>
   <p id="timingStats">Waiting for gameplay.</p>
   <canvas id="timingGraph" width="584" height="128" role="img"
     aria-label="Mean frame time in milliseconds per second, newest at right"
@@ -234,7 +240,9 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
      The dashed line marks 16.7 ms. The 1% low uses the slowest simulation intervals over
      10 reports. Spikes exceed two frame periods. On-time intervals fall within 10% of 16.7 ms.
      Reports show the 0.1% low after 1,000 intervals. Queue length is only part of audio latency.</p>
-  <p id="advice"></p>
+  <button id="copyStats" disabled>Copy diagnostics</button>
+  <span id="copyStatus" role="status"></span>
+  <textarea id="diagnostics" rows="6" readonly hidden aria-label="Timing summary"></textarea>
 </details>`);
   bench.insertAdjacentHTML('beforebegin', `
 <label>Test from<select id="testSlot"><option value="">Live play</option></select></label>
@@ -253,7 +261,23 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
     ctx.fillRect(0, 0, graph.width, graph.height);
     const latest = history.at(-1);
     byId('timingStats').textContent = Module.frameSummary;
-    const advice = latest.droppedMs > 0 ? 'Audio overflow. Check the queue after returning from a background tab and test again.'
+    byId('health').hidden = false;
+    function metric(id, text, warn) {
+      const field = byId(id);
+      field.textContent = text;
+      field.classList.toggle('warn', warn);
+    }
+    const cost = latest.workMs + latest.drawMs;
+    metric('healthSpeed', Math.round(latest.speed * 100)+'%', latest.speed < .97);
+    metric('healthCost', cost.toFixed(1)+' ms', cost > 1000/59.94);
+    metric('healthGaps', latest.queueMs < 0 ? 'N/A' : latest.underrunMs.toFixed(1)+' ms', latest.underrunMs > 0);
+    const {sourceMissingMs,outputMissingMs} = latest.profile || {};
+    const advice = sourceMissingMs > 0 && latest.speed < .97
+      ? (Module.sourceSize?.[3] ? 'Movie playback is behind. Check Help slow movies keep pace in Advanced.'
+        : 'Simulation is behind and audio ran short. Try Performance and compare Work at 1×.')
+      : outputMissingMs > 0 && !sourceMissingMs
+        ? 'Browser playback ran dry. Try Extra cushion in Advanced → Performance, audio and accessibility.'
+      : latest.droppedMs > 0 ? 'Audio overflow. Check the queue after returning from a background tab and test again.'
       : latest.underrunMs > 0 && latest.speed >= .97 ? 'The queue ran dry even at full speed. Close busy tabs and check the output reserve.'
       : limit === 'CPU' ? 'Simulation is falling behind. Try low-memory mode or a personal build.'
       : limit === 'Rendering' ? 'Try a lower internal resolution or turn off bilinear filtering.'
@@ -261,6 +285,7 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
       : limit === 'Waiting' ? 'Watch the Wait value and keep this tab in front during tests.'
       : 'Repeat a test from the same save for more consistent results.';
     byId('advice').textContent = advice;
+    byId('copyStats').disabled = false;
     const fields = ['workMs', 'drawMs', 'waitMs'];
     const names = ['CPU', 'Draw', 'Wait'];
     byId('timingKey').innerHTML = fields.map((field, i) =>
@@ -287,6 +312,32 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
     for (let x = 44; x < graph.width; x += 8) ctx.fillRect(x, budget, 4, 1);
   }
   timing.ontoggle = plot;
+  byId('copyStats').onclick = async () => {
+    const s = history.at(-1);
+    if (!s) return;
+    // Only include player settings and timing. Never copy file names, slots or input identifiers.
+    const text = [
+      'R4 ' + byId('release').textContent + (Module.cpuWorker ? ' · Streaming' : ' · Standard'),
+      byId('sourceInfo').textContent,
+      s.fps.toFixed(1) + ' FPS · ' + Math.round(s.speed*100) + '% speed',
+      byId('timingKey').textContent, Module.frameSummary,
+      'Audio ' + (Module.audioBackend || 'unknown') + ' · Queue ' +
+        (s.queueMs < 0 ? 'N/A' : Math.round(s.queueMs)+' ms') +
+        ' · Gaps ' + s.underrunMs.toFixed(1) + ' ms · Drops ' + s.droppedMs.toFixed(1) + ' ms',
+      s.profile && JSON.stringify(s.profile), byId('advice').textContent
+    ].filter(Boolean).join('\n');
+    const field = byId('diagnostics'), status = byId('copyStatus');
+    try {
+      await navigator.clipboard.writeText(text);
+      field.hidden = true;
+      status.textContent = 'Copied';
+    } catch {
+      field.value = text;
+      field.hidden = false;
+      field.select();
+      status.textContent = 'Select and copy the summary below.';
+    }
+  };
 
   // Software rasterization is charged to work, not the presentation timer.
   // A repeated save adds a useful comparison with the same scene at 1×.
@@ -408,7 +459,7 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
     latest = report;
     byId('comparison').hidden = false;
     byId('compareResult').textContent = 'Load another report to compare matching scales.';
-    if (complete) {
+    if (complete && !Module.safeMode) {
       try {
         const previous = localStorage.getItem(previousKey);
         if (previous) compareTo(JSON.parse(previous));
@@ -454,7 +505,7 @@ function installPerformance(Module, {byId, panel, showPage, scale, lod, filters,
       use(profile);
       result.textContent = 'Applied ' + pick + '×';
       try {
-        localStorage.setItem(profileKey(), JSON.stringify(profile));
+        if (!Module.safeMode) localStorage.setItem(profileKey(), JSON.stringify(profile));
         offer(profile);
       } catch { result.textContent += ' · Browser storage unavailable'; }
     } else updateVideo();

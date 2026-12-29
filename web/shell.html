@@ -246,7 +246,21 @@ main:fullscreen #quick { display:block }
 #liveProfile {white-space:pre-line;font:13px/1.55 monospace;color:var(--gold)}
 #pickArea progress {display:block;width:100%;height:8px;margin:14px 0;accent-color:black}
 #pickArea progress[hidden] {display:none}
-#meter {touch-action:none}
+#meter {touch-action:none; max-height:calc(100% - 76px); overflow:auto; overscroll-behavior:contain}
+#meter[aria-expanded=true] {touch-action:pan-y}
+#timingStats,#advice {white-space:pre-line;line-height:1.5}
+#timingPanel summary,#benchmark summary {cursor:pointer;padding:9px 0;font-weight:700}
+#health {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);margin:12px 0;font-variant-numeric:tabular-nums}
+#health[hidden] {display:none}
+#health div {background:var(--surface);padding:10px 7px}
+#health small {color:var(--muted);display:block;font-size:11px;margin-bottom:4px}
+#health b {font-size:clamp(12px,3.4vw,17px)}
+#health .warn {color:var(--gold)}
+#health .warn::after {content:" !"}
+#advice:not(:empty) {border-left:2px solid var(--gold);padding-left:10px}
+#testRows {white-space:pre-wrap;overflow-wrap:anywhere}
+#diagnostics {width:100%;box-sizing:border-box;background:var(--ink);color:white}
+@media (prefers-reduced-motion:reduce) {*,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 #meter[data-side="left"] {left:12px;right:auto;text-align:left}
 #meter[data-edge="bottom"] {top:auto;bottom:12px}
 main:fullscreen #meter[data-side="left"][data-edge="top"] {top:60px}
@@ -266,7 +280,7 @@ body.contrast button,body.contrast select {border-color:currentColor}
   </symbol>
 </svg>
 <header>
-<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player · <span id="release">3.7.0</span></span></div>
+<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player · <span id="release">3.7.1</span></span></div>
 <nav aria-label="Player">
 <button id="capture" aria-label="Capture" hidden title="Save a race frame as launcher artwork"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>Capture</button>
 <button id="states" title="F2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6"/></svg>Save states</button>
@@ -340,7 +354,7 @@ body.contrast button,body.contrast select {border-color:currentColor}
 </ol>
 <label><input type="checkbox" id="cycleArt"> Rotate cover art while the launcher is open</label>
 <p id="offlineStatus"></p>
-<details><summary>What's new</summary><p>Streaming can now upscale with WebGL 2. New controller profiles, rotating quick saves and portable backups are available. Run a stress test from Graphics and compare results with a previous build.</p></details>
+<details><summary>What's new</summary><p>Frame timing now separates simulation and output audio gaps. Use Copy diagnostics to share timing data. Streaming supports WebGL 2 upscaling. New controller profiles, rotating quick saves and portable backups are available. Run a stress test from Graphics and compare results with a previous build.</p></details>
 </dialog>
 <dialog id="panel" aria-labelledby="title">
 <nav><button id="stateTab">Save states</button><button id="keyTab">Controls</button><button id="videoTab">Graphics</button><button id="done">Done</button></nav>
@@ -402,7 +416,7 @@ body.contrast button,body.contrast select {border-color:currentColor}
 </div>
 <div id="benchmark" hidden>
 <strong>Race benchmark</strong>
-<p>Compare 1× to 4× on the same track. Optimize My Mac takes about a minute and applies a stable scale with a shorter audio queue. Opening a menu stops the test.</p>
+<p>Compare 1× to 4× on the same track. Optimize My Mac tests for about a minute and applies a stable scale if one passes. Opening a menu stops the test.</p>
 <button id="optimizeMac" style="background:var(--gold);color:var(--ink)">Optimize My Mac</button>
 <label>Remember results for<select id="testScene"><option value="race">Races</option><option value="menu">Menus</option></select></label>
 <b id="testResult" role="status"></b><pre id="testRows"></pre>
@@ -606,7 +620,8 @@ var Module = {
   }
   let drag, moved = false;
   meter.onpointerdown = event => {
-    if (event.button || !event.isPrimary) return;
+    if (event.button || !event.isPrimary ||
+        (event.pointerType === 'touch' && meter.scrollHeight > meter.clientHeight)) return;
     drag = [event.clientX,event.clientY];
     moved = false;
     meter.setPointerCapture(event.pointerId);

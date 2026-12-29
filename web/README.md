@@ -34,6 +34,11 @@ See [Web 3.7 changes, measurements and remaining work](WEB37.md).
   Software rendering counts toward work. The CPU label is an estimate.
   Use the extended test with the same save slot for more reliable comparisons.
   It reloads that slot before each scale and replaces unsaved progress.
+- **Graphics → Frame timing** shows the latest speed, work plus draw time,
+  and audio gaps. A source gap means emulation ran short of samples. Output
+  gaps alone point to browser playback. Try **Extra cushion** for occasional
+  output gaps. Use **Copy diagnostics** to capture the current figures. If
+  clipboard access is blocked, select the summary and press Cmd+C.
 - The audio thread uses AudioWorklet when available, with SDL fallback.
   The expanded meter shows the worklet's output target. This is only
   part of the total audio queue. The reserve adapts to callback gaps.

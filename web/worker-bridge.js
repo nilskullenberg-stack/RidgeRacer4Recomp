@@ -15,7 +15,7 @@ function installDisc(FS, files, names) {
   // Give each track a disjoint range of integer keys. A sector read can
   // touch the same page many times without allocating strings or moving
   // the most recent entry to the back of the Map again.
-  let nextKey = 0, newest = -1;
+  let nextKey = 0, newest = -1, hot;
   for (const file of files) {
     const base = nextKey;
     nextKey += Math.ceil(file.size / pageSize);
@@ -29,7 +29,7 @@ function installDisc(FS, files, names) {
         const page = Math.floor(position / pageSize);
         const start = page * pageSize;
         const key = base + page;
-        let data = cache.get(key);
+        let data = newest === key ? hot : cache.get(key);
         if (data) {
           if (newest !== key) cache.delete(key);
           ++stats.hits;
@@ -64,10 +64,17 @@ function installDisc(FS, files, names) {
         if (newest !== key) {
           cache.set(key, data);
           newest = key;
+          hot = data;
         }
         const from = position - start;
         const n = Math.min(length - copied, data.length - from);
-        target.set(data.subarray(from, from + n), offset + copied);
+        // Reuse views for aligned raw sectors. They stay attached only to
+        // this LRU page and expire with it. Other read shapes stay exact.
+        if (n === 2352 && from % 2352 === 0) {
+          const sectors = data.sectors ??= [];
+          target.set(sectors[from / 2352] ??= data.subarray(from, from+n), offset + copied);
+        } else if (!from && n === data.length) target.set(data, offset + copied);
+        else target.set(data.subarray(from, from+n), offset + copied);
         position += n;
         copied += n;
         previous = page;
@@ -186,6 +193,7 @@ function startCpuWorker(Module, pickDisc) {
       worker.postMessage({type:'r4.state', command, bytes}, bytes ? [bytes.buffer] : []);
     }
   }
+  let polling = false;
   function poll() {
     if (stopped) return;
     sync();
@@ -205,7 +213,12 @@ function startCpuWorker(Module, pickDisc) {
       case 'r4.abort': failed(); break;
       case 'r4.pick': {
         const path = await pickDisc(data.retry);
+        if (stopped) return;
         sync();
+        if (!polling) {
+          polling = true;
+          requestAnimationFrame(poll);
+        }
         worker.postMessage({type:'r4.disc', path, files, names});
         files = names = null;
         break;
@@ -242,7 +255,7 @@ function startCpuWorker(Module, pickDisc) {
                       screen:{width:screen.width, height:screen.height}}, output ? [canvas, output] : [canvas]);
   if (Module.outputOptions) Module.sendOutput(Module.outputOptions);
   document.addEventListener('visibilitychange', sync);
-  poll();
+  sync();
   // The picker owns IndexedDB. Transfer only the requested snapshot.
   return {
     readFile: path => snapshots.get(path),
