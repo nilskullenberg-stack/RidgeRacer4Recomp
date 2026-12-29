@@ -158,7 +158,9 @@ static inline WebInt4 web_gather(const uint16_t *p, WebInt4 offsets) {
     return (WebInt4){p[offsets[0]], p[offsets[1]], p[offsets[2]], p[offsets[3]]};
 }
 
-static inline WebInt4 web_texels(WebInt4 u, WebInt4 v, uint16_t page, uint16_t cx, uint16_t cy) {
+// Keep the four bilinear taps in one Wasm function so the compiler can
+// share page, row and texture-window calculations across neighbors.
+static inline __attribute__((always_inline)) WebInt4 web_texels(WebInt4 u, WebInt4 v, uint16_t page, uint16_t cx, uint16_t cy) {
     u = (u & ~(g_tw_mask_x * 8)) | ((g_tw_off_x & g_tw_mask_x) * 8);
     v = (v & ~(g_tw_mask_y * 8)) | ((g_tw_off_y & g_tw_mask_y) * 8);
     const int base = (page & 15) * 64, depth = (page >> 7) & 3;
