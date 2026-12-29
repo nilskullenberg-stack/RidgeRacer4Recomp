@@ -174,3 +174,34 @@ every pixel changing gave 300 copies before and one after. This is a
 best case for the sampling pattern. Local motion can miss all probes.
 Run `web/test-present-cache.cpp` to check motion, recapture, changes
 outside the probes and mode switches.
+
+## Web 3.7.3
+
+The Wasm compiler now inlines the four-pixel bilinear sampler and shader
+inside their span loops. This keeps the same filtering and blending rules.
+To compare just the header against 3.7.2, run the following after configuring
+the web build and activating Emscripten. The baseline commit must be present
+locally. Run on an otherwise idle machine.
+
+```sh
+bash web/compare-hires.sh build-web-optimized 202a551
+```
+
+Each build gets four runs in ABBA ABBA order. The script checks all output
+digests, then reports median milliseconds per synthetic frame in Node.
+Run `web/test-hires.sh` separately for the pinned renderer comparison.
+
+| Scene | 3.7.2 | 3.7.3 |
+| --- | ---: | ---: |
+| 2× mixed | 5.44 | 5.35 |
+| 2× filtered | 16.23 | 15.96 |
+| 3× mixed | 9.54 | 9.52 |
+| 3× filtered | 32.15 | 31.04 |
+| 4× mixed | 15.33 | 14.67 |
+| 4× filtered | 51.75 | 47.40 |
+| 4× blended triangle | 11.44 | 10.71 |
+
+Compare within this table. Host timing varies between runs, particularly
+during warmup. For example, the 3.7.2 filtered 4× runs ranged from 45.67
+to 59.63 ms. These are synthetic renderer measurements, not full-game
+timings. Both filtered 4× medians exceed a 16.7 ms frame budget.

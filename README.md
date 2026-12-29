@@ -21,7 +21,7 @@ Use a Linux machine with an activated Emscripten SDK and the
 [required tools](web/README.md). Clone the release with Git.
 
 ```sh
-git clone --branch v3.7.2 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
+git clone --branch v3.7.3 https://github.com/nilskullenberg-stack/RidgeRacer4Recomp.git
 cd RidgeRacer4Recomp
 mkdir -p input
 ```
