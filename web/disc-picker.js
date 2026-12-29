@@ -556,7 +556,16 @@ function showDiscPicker(retry, ready) {
       status.textContent = 'Applied · ' + name();
     };
   }
-  byId('restoreVideo').onclick = () => { setVideo({}); updateVideo(); };
+  byId('restoreVideo').onclick = () => {
+    for (const id of ['profileWork','twoWay','audioReserve']) {
+      const control = byId(id);
+      if (id === 'audioReserve') control.value = '28';
+      else control.checked = false;
+      control.dispatchEvent(new Event('change'));
+    }
+    setVideo({});
+    updateVideo();
+  };
   Module['videoScale'] = () => Module['requestedScale'];
   Module['activeVideo'] = (build, actualScale) => {
     revision = build;
