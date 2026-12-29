@@ -190,7 +190,9 @@ static inline WebInt4 web_limit_uv(WebInt4 pos, int axis) {
     return (WebInt4)wasm_i32x4_min(hi, wasm_i32x4_max(lo, (v128_t)pos));
 }
 
-static inline WebInt4 web_bilinear4(WebFloat4 fu, WebFloat4 fv,
+// Keep sampling and shading inside their span loops. This lets Wasm reuse
+// loop-invariant state and avoids calls for each group of four pixels.
+static inline __attribute__((always_inline)) WebInt4 web_bilinear4(WebFloat4 fu, WebFloat4 fv,
                                     uint16_t page, uint16_t cx, uint16_t cy) {
     WebFloat4 iu = (WebFloat4)wasm_f32x4_floor((v128_t)fu);
     WebFloat4 iv = (WebFloat4)wasm_f32x4_floor((v128_t)fv);
@@ -264,7 +266,7 @@ static inline int web_span_safe(const RTarget *t, int y, int x, int end,
     return limit <= 1024 && (end <= base || x >= limit);
 }
 
-static inline void web_shade4(uint16_t *dst, WebInt4 tex, WebFloat4 t, int neutral,
+static inline __attribute__((always_inline)) void web_shade4(uint16_t *dst, WebInt4 tex, WebFloat4 t, int neutral,
                               float ra, float ga, float ba, float rb, float gb, float bb) {
     if (!wasm_v128_any_true((v128_t)tex)) return;
     WebInt4 pixel = tex & 0x7fff;
