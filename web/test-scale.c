@@ -46,6 +46,50 @@ static int check_bilinear(void) {
     puts("262,144 filtered samples matched the scalar renderer.");
     return 1;
 }
+
+// Compare every rendered lane and untouched tail against the scalar path.
+// Include 3x fractional rounding, nonzero clip offsets and rows spanning
+// two scratch chunks. Change palette data between calls.
+static int check_sprite_rows(void) {
+    uint16_t actual[1152], expected[1152];
+    const int widths[] = {8, 12, 13, 15, 16, 27, 251, 256, 257, 259, 267};
+    unsigned rows = 0;
+    for (int s = 1; s <= 4; ++s) {
+        RTarget t = {expected, 1152, 1, s, 0, 0, 1151, 0};
+        float shift = bilinear_center_shift_for_target(&t);
+        for (unsigned k = 0; k < sizeof widths / sizeof *widths; ++k) {
+            int end = 2 + widths[k]*s + (k & 3);
+            for (int i = 0; i < 128; ++i) {
+                int u = (i*37) & 255, page = ((i&3)<<7) | ((i*13)&31);
+                int left = 2 - (i%17)*s;
+                float v = 251.0f + (float)(i%21)/s;
+                sw_rect_uv_limits(u, 251, u+widths[k], 258);
+                sw_set_texture_window(i&4 ? (i*13891)&0xfffff : 0);
+                sw_set_mask_bits(i&8, i&16);
+                sw_set_semi_transparency(i&32, (i>>2)&3);
+                sw_set_color_modulation(i*17&255, i*23&255, i*41&255, i&64);
+                pixels[490*1024+1013] ^= 0xff80;
+                for (int x = 0; x < 1152; ++x)
+                    actual[x] = expected[x] = (uint16_t)(x*45311u + i);
+                int stop = web_filtered_row(actual,2,end,left,u,1,s,v,shift,page,1013,490);
+                if (stop != 2 + ((end-2)&~3)) return 0;
+                for (int x = 2; x < stop; ++x) {
+                    float fu = (float)u + (float)(x-left)/s;
+                    uint16_t p = texel_fetch_bilinear(fu+shift, v+shift, page,1013,490);
+                    put_textured(&t,x,0,p,g_mod_r,g_mod_g,g_mod_b,g_raw_texture);
+                }
+                if (memcmp(actual,expected,sizeof actual)) {
+                    fprintf(stderr,"Sprite mismatch at %dx, width %d, case %d\n",s,widths[k],i);
+                    return 0;
+                }
+                ++rows;
+            }
+        }
+    }
+    sw_renderer_init(pixels);
+    printf("%u filtered sprite rows matched the scalar renderer.\n",rows);
+    return 1;
+}
 #endif
 
 int main(void) {
@@ -62,8 +106,25 @@ int main(void) {
         snapshot[w*256-1] = 0;
     }
     sw_renderer_init(pixels);
+    // Exercise every 16-bit input through native scanout, including STP.
+    // Keep guard words at the end of each row to catch excess stores.
+    for (int part = 0; part < 4; ++part) {
+        for (int y = 0; y < 128; ++y)
+            for (int x = 0; x < 128; ++x)
+                pixels[y*1024+x] = (uint16_t)((part << 14) + y*128 + x);
+        memset(frame, 0, sizeof frame);
+        if (sw_render_display(frame, 133*4, 0, 0, 128, 128) != 128*128) return 42;
+        for (int y = 0; y < 128; ++y) {
+            for (int x = 0; x < 128; ++x)
+                if (frame[y*133+x] != rgb555_to_argb(pixels[y*1024+x])) return 43;
+            for (int x = 128; x < 133; ++x)
+                if (frame[y*133+x]) return 44;
+        }
+    }
+    puts("All 65,536 native scanout colors matched scalar conversion.");
 #ifdef __wasm_simd128__
     if (!check_bilinear()) return 40;
+    if (!check_sprite_rows()) return 41;
 #endif
     const int sizes[] = {2, 3, 4, 1, 4, 2, 1};
     for (unsigned k = 0; k < sizeof(sizes)/sizeof(sizes[0]); ++k) {

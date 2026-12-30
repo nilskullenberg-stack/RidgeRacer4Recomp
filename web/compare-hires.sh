@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Isolate changes to hires.h. Both variants use the same staged renderer.
+# Compare changes to hires.h. Pass --renderer as the third argument to
+# include changes in the gpu_sw_renderer.c patch against the same submodule.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 src=${1:?Pass a configured web build directory and a baseline revision}/web-runtime/src
@@ -11,7 +12,20 @@ mkdir "$tmp/old" "$tmp/new"
 git show "$base:web/hires.h" > "$tmp/old/hires.h"
 cp web/hires.h "$tmp/new/"
 for name in old new; do
-    cp "$src/gpu_sw_renderer.c" "$tmp/$name/"
+    if [[ ${3:-} == --renderer ]]; then
+        patchfile=web/runtime.patch
+        if [[ $name == old ]]; then
+            git show "$base:web/runtime.patch" > "$tmp/base.patch"
+            patchfile=$tmp/base.patch
+        fi
+        cp psxrecomp/runtime/src/gpu_sw_renderer.c "$tmp/$name/"
+        awk '/^--- a\// {copy = ($2 == "a/src/gpu_sw_renderer.c")} copy' "$patchfile" |
+            patch --quiet --directory="$tmp/$name" --fuzz=0 --batch -p2
+        cmp -s "$tmp/$name/gpu_sw_renderer.c" psxrecomp/runtime/src/gpu_sw_renderer.c &&
+            { echo "No renderer changes found in $patchfile" >&2; exit 1; }
+    else
+        cp "$src/gpu_sw_renderer.c" "$tmp/$name/"
+    fi
     emcc -DTEST_WEB_DETAIL -O3 -msimd128 -mbulk-memory -sASYNCIFY -sALLOW_MEMORY_GROWTH=1 \
         -DPSX_ENABLE_BLOCK_CYCLES=1 -DPSX_NO_DEBUG_TOOLS=1 \
         -Ipsxrecomp/runtime/include -I"$tmp/$name" -I"$src" -Ipsxrecomp/runtime/src \

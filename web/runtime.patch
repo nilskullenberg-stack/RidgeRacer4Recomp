@@ -1182,13 +1182,25 @@
 +    WEB_MEASURE_DRAW;
      /* Fill rect ignores draw area, mask bits, and semi-transparency.
       * It writes directly to VRAM with coordinates wrapping. */
-@@ -638,4 +718,5 @@
-         }
-     }
+@@ -633,9 +713,12 @@
+     for (int row = 0; row < h; row++) {
+         int py = (y0 + row) & (VRAM_HEIGHT - 1);
+-        for (int col = 0; col < w; col++) {
+-            int px = (x0 + col) & (VRAM_WIDTH - 1);
+-            g_vram[py * VRAM_WIDTH + px] = color;
+-        }
+-    }
++        uint16_t *dst = g_vram + py * VRAM_WIDTH;
++        for (int start = x0, left = w; left > 0; start = 0) {
++            int count = min_i(VRAM_WIDTH - start, left);
++            for (int i = 0; i < count; ++i) dst[start+i] = color;
++            left -= count;
++        }
++    }
 +    web_detail_write(x0, y0, w, h);
      gpu_vram_dirty_mark_rect(x0, y0, w, h);
 
-@@ -648,10 +729,29 @@
+@@ -648,10 +731,29 @@
 
  void sw_copy_rect(int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
 +    WEB_MEASURE_DRAW;
@@ -1201,14 +1213,14 @@
 -    if (g_hr) hr_rows = (uint16_t *)malloc((size_t)w * s * s * sizeof(uint16_t));
 +    /* Horizontal overlap needs memmove. Keep vertical overlap in the
 +     * original top-to-bottom order, including Y wrap. */
-+    if (g_hr && !g_mask_check_bit && !g_mask_set_bit && w > 0 &&
++    if (!g_mask_check_bit && !g_mask_set_bit && w > 0 &&
 +        src_x >= 0 && dst_x >= 0 && src_x <= VRAM_WIDTH - w && dst_x <= VRAM_WIDTH - w) {
 +        for (int row = 0; row < h; ++row) {
 +            int sy = (src_y + row) & (VRAM_HEIGHT - 1);
 +            int dy = (dst_y + row) & (VRAM_HEIGHT - 1);
 +            memmove(g_vram + dy*VRAM_WIDTH + dst_x, g_vram + sy*VRAM_WIDTH + src_x,
 +                    w * sizeof(uint16_t));
-+            for (int k = 0; k < s; ++k)
++            for (int k = 0; g_hr && k < s; ++k)
 +                memmove(g_hr + (dy*s+k)*g_hr_w + dst_x*s,
 +                        g_hr + (sy*s+k)*g_hr_w + src_x*s, w*s * sizeof(uint16_t));
 +            gpu_vram_dirty_mark_row((uint32_t)dy);
@@ -1220,20 +1232,20 @@
 +    uint16_t *hr_rows = g_hr ? scratch : NULL;
 
      for (int row = 0; row < h; row++) {
-@@ -706,6 +806,4 @@
+@@ -706,6 +808,4 @@
          gpu_vram_dirty_mark_row((uint32_t)dy);
      }
 -
 -    if (hr_rows) free(hr_rows);
  }
 
-@@ -717,4 +815,5 @@
+@@ -717,4 +817,5 @@
                                   int x0, int y0, int x1, int y1,
                                   int x2, int y2, uint16_t color) {
 +    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
      /* Sort vertices by Y coordinate */
      if (y0 > y1) { int tt; tt=x0; x0=x1; x1=tt; tt=y0; y0=y1; y1=tt; }
-@@ -725,9 +824,11 @@
+@@ -725,9 +826,11 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1248,7 +1260,7 @@
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          if (xa > xb) { int tt = xa; xa = xb; xb = tt; }
-@@ -736,7 +837,5 @@
+@@ -736,7 +839,5 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 -        for (int x = sx; x < ex; x++) {
@@ -1257,19 +1269,19 @@
 +        web_flat_span(t, y, sx, ex, color);
      }
  }
-@@ -744,4 +843,5 @@
+@@ -744,4 +845,5 @@
  void sw_draw_flat_triangle(int x0, int y0, int x1, int y1,
                             int x2, int y2, uint16_t color) {
 +    WEB_MEASURE_DRAW;
      RTarget n = rt_native();
      raster_flat_triangle(&n, x0, y0, x1, y1, x2, y2, color);
-@@ -774,4 +874,5 @@
+@@ -774,4 +876,5 @@
                                      int x1, int y1, uint16_t c1,
                                      int x2, int y2, uint16_t c2) {
 +    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
      /* Extract 5-bit color components for each vertex */
      int r0 = (c0 >>  0) & 0x1F, g0 = (c0 >>  5) & 0x1F, b0 = (c0 >> 10) & 0x1F;
-@@ -796,6 +897,8 @@
+@@ -796,6 +899,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1280,14 +1292,14 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -812,5 +915,5 @@
+@@ -812,5 +917,5 @@
          /* Interpolate X along edges */
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          /* Interpolate colors along edges (in 5-bit space) */
-@@ -842,4 +945,11 @@
+@@ -842,4 +947,11 @@
          int span = xb - xa;
 
 +#ifdef __wasm_simd128__
@@ -1299,13 +1311,13 @@
 +#endif
          for (int x = sx; x < ex; x++) {
              /* Interpolate color across the scanline */
-@@ -865,4 +975,5 @@
+@@ -865,4 +977,5 @@
                                int x1, int y1, uint16_t c1,
                                int x2, int y2, uint16_t c2) {
 +    WEB_MEASURE_DRAW;
      RTarget n = rt_native();
      raster_gouraud_triangle(&n, x0, y0, c0, x1, y1, c1, x2, y2, c2);
-@@ -899,4 +1010,8 @@
+@@ -899,4 +1012,8 @@
                                       int perspective,
                                       float q0, float q1, float q2) {
 +    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
@@ -1314,7 +1326,7 @@
 +        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2, &mip);
      /* Sort by Y, keeping UV in sync */
      if (y0 > y1) {
-@@ -922,6 +1037,8 @@
+@@ -922,6 +1039,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1325,14 +1337,14 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -937,5 +1054,5 @@
+@@ -937,5 +1056,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -976,4 +1093,14 @@
+@@ -976,4 +1095,14 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
@@ -1347,7 +1359,7 @@
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -994,5 +1121,6 @@
+@@ -994,5 +1123,6 @@
                  put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
              } else {
 -                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
@@ -1355,13 +1367,13 @@
 +                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
                                               texpage, clut_x, clut_y);
                  put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
-@@ -1007,4 +1135,5 @@
+@@ -1007,4 +1137,5 @@
                                 uint16_t clut_x, uint16_t clut_y,
                                 uint16_t texpage) {
 +    WEB_MEASURE_DRAW;
      int64_t area2 = (int64_t)(x1 - x0) * (int64_t)(y2 - y0)
                    - (int64_t)(x2 - x0) * (int64_t)(y1 - y0);
-@@ -1063,4 +1192,8 @@
+@@ -1063,4 +1194,8 @@
                                              int perspective,
                                              float q0, float q1, float q2) {
 +    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
@@ -1370,7 +1382,7 @@
 +        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2, &mip);
      /* Sort by Y, keeping UV and color modulation in sync */
      if (y0 > y1) {
-@@ -1089,6 +1222,8 @@
+@@ -1089,6 +1224,8 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1381,14 +1393,14 @@
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -1104,5 +1239,5 @@
+@@ -1104,5 +1241,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -1155,4 +1290,14 @@
+@@ -1155,4 +1292,14 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
@@ -1403,7 +1415,7 @@
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -1179,5 +1324,6 @@
+@@ -1179,5 +1326,6 @@
                  put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
              } else {
 -                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
@@ -1411,13 +1423,13 @@
 +                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
                                               texpage, clut_x, clut_y);
                  put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
-@@ -1195,4 +1341,5 @@
+@@ -1195,4 +1343,5 @@
                                        uint16_t clut_x, uint16_t clut_y,
                                        uint16_t texpage, int raw_texture) {
 +    WEB_MEASURE_DRAW;
      int64_t area2 = (int64_t)(x1 - x0) * (int64_t)(y2 - y0)
                    - (int64_t)(x2 - x0) * (int64_t)(y1 - y0);
-@@ -1254,11 +1401,10 @@
+@@ -1254,11 +1403,10 @@
          int ex = min_i(x + w - 1, t->cx2);
 
 -        for (int px = sx; px <= ex; px++) {
@@ -1431,7 +1443,7 @@
 +    WEB_MEASURE_DRAW;
      RTarget n = rt_native();
      raster_flat_rect(&n, x, y, w, h, color);
-@@ -1304,4 +1450,52 @@
+@@ -1304,4 +1452,52 @@
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage) {
 +    /* Native and mirror are distinct. A nearest sprite therefore has one
@@ -1484,7 +1496,7 @@
 +    }
      int s = t->s;
      for (int row = 0; row < h; row++) {
-@@ -1311,8 +1505,13 @@
+@@ -1311,8 +1507,13 @@
          float fv = (float)v + (float)row / (float)s;
 
 -        for (int col = 0; col < w; col++) {
@@ -1502,13 +1514,13 @@
 +            int col = px - x;
              uint16_t texel;
              if (g_texture_filter) {
-@@ -1333,4 +1532,5 @@
+@@ -1333,4 +1534,5 @@
                             uint16_t clut_x, uint16_t clut_y,
                             uint16_t texpage) {
 +    WEB_MEASURE_DRAW;
      if (g_texture_filter) sw_rect_uv_limits(u, v, u + w, v + h);
      RTarget n = rt_native();
-@@ -1396,4 +1596,8 @@
+@@ -1396,4 +1598,8 @@
      int du = u1 - u0;
      int dv = v1 - v0;
 +    if (t->buf == g_hr && t->s > 1 && !g_texture_filter) {
@@ -1517,7 +1529,7 @@
 +    }
 
      for (int row = 0; row < h; row++) {
-@@ -1403,8 +1607,13 @@
+@@ -1403,8 +1609,13 @@
          int tv = (int)(v0 + ((int64_t)dv * row) / h) & 0xFF;
          float fv = (float)v0 + (float)dv * (float)row / (float)h;
 -        for (int col = 0; col < w; col++) {
@@ -1535,31 +1547,31 @@
 +            int col = px - x;
              uint16_t texel;
              if (g_texture_filter) {
-@@ -1425,4 +1634,5 @@
+@@ -1425,4 +1636,5 @@
                                    uint16_t clut_x, uint16_t clut_y,
                                    uint16_t texpage) {
 +    WEB_MEASURE_DRAW;
      if (w <= 0 || h <= 0) return;
      if (g_texture_filter) sw_rect_uv_limits(u0, v0, u1, v1);
-@@ -1478,4 +1688,5 @@
+@@ -1478,4 +1690,5 @@
 
  void sw_draw_line(int x0, int y0, int x1, int y1, uint16_t color) {
 +    WEB_MEASURE_DRAW;
      RTarget n = rt_native();
      int dx = abs(x1 - x0);
-@@ -1500,4 +1711,5 @@
+@@ -1500,4 +1713,5 @@
  void sw_draw_shaded_line(int x0, int y0, uint16_t c0,
                           int x1, int y1, uint16_t c1) {
 +    WEB_MEASURE_DRAW;
      RTarget n = rt_native();
      int dx = abs(x1 - x0);
-@@ -1542,4 +1754,5 @@
+@@ -1542,4 +1756,5 @@
      y &= (VRAM_HEIGHT - 1);
      g_vram[y * VRAM_WIDTH + x] = pixel;
 +    web_touch(x,y);
      gpu_vram_dirty_mark_row((uint32_t)y);
 
-@@ -1569,21 +1782,6 @@
+@@ -1569,21 +1784,6 @@
      const int s = g_scale;
      if (s <= 1) return;
 -    uint16_t *row = (uint16_t *)malloc((size_t)g_hr_w * sizeof(uint16_t));
@@ -1582,7 +1594,7 @@
 +        uint16_t *row = g_hr + (size_t)y * s * g_hr_w;
          const uint16_t *src = g_vram + (size_t)y * VRAM_WIDTH;
          for (int x = 0; x < VRAM_WIDTH; x++) {
-@@ -1593,14 +1791,14 @@
+@@ -1593,14 +1793,14 @@
                  d[dx] = p;
          }
 -        for (int dy = 0; dy < s; dy++) {
@@ -1599,7 +1611,7 @@
 +    web_detail_write(x,y,w,h);
 
      /* Full-VRAM replace (savestate / boot_state): memcpy + one HR rebuild.
-@@ -1614,7 +1812,28 @@
+@@ -1614,7 +1814,28 @@
      }
 
 -    /* Contiguous non-wrapping rect, no HR: memcpy each row. */
@@ -1629,7 +1641,7 @@
 +    }
      if (!g_hr && x + w <= VRAM_WIDTH && y + h <= VRAM_HEIGHT) {
          for (int row = 0; row < h; row++) {
-@@ -1639,7 +1858,7 @@
+@@ -1639,7 +1860,7 @@
                  int bx = px * s, by = py * s;
                  for (int dy = 0; dy < s; dy++) {
 -                    uint16_t *dst = g_hr + (size_t)((by + dy) % g_hr_h) * g_hr_w;
@@ -1639,29 +1651,52 @@
 +                        dst[bx + dx] = pixel;
                  }
              }
-@@ -1729,9 +1948,21 @@
+@@ -1693,4 +1914,23 @@
+ }
+
++/* Each run ends at a wrap or the end of the requested output row.
++ * Both native and supersampled scanout can convert eight pixels at once. */
++static inline void web_scanout_row(uint32_t *dst, const uint16_t *src,
++                                   int x, int width, int count) {
++    while (count > 0) {
++        int n = min_i(width - x, count);
++        int i = 0;
++#ifdef __wasm_simd128__
++        for (; i+8 <= n; i += 8)
++            web_scanout8(dst+i, src+x+i);
++#endif
++        for (; i < n; ++i)
++            dst[i] = rgb555_to_argb(src[x+i]);
++        count -= n;
++        dst += n;
++        x = 0;
++    }
++}
++
+ int sw_render_display(uint32_t *out_pixels, int out_pitch,
+                       int disp_x, int disp_y, int disp_w, int disp_h) {
+@@ -1701,9 +1941,7 @@
+         uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
+
+-        for (int col = 0; col < disp_w; col++) {
+-            int vx = (disp_x + col) & (VRAM_WIDTH - 1);
+-            dst[col] = rgb555_to_argb(g_vram[vy * VRAM_WIDTH + vx]);
+-            count++;
+-        }
++        web_scanout_row(dst, g_vram + vy * VRAM_WIDTH,
++                        disp_x & (VRAM_WIDTH - 1), VRAM_WIDTH, disp_w);
++        if (disp_w > 0) count += disp_w;
+     }
+
+@@ -1729,9 +1967,6 @@
          uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
 
 -        for (int col = 0; col < out_w; col++) {
 -            int vx = (hx + col) % g_hr_w;
 -            dst[col] = rgb555_to_argb(src[vx]);
 -            count++;
-+        /* Split only at the VRAM boundary. Contiguous runs let Wasm SIMD
-+         * convert RGB555 without a variable division for every pixel. */
-+        int col = 0, vx = hx % g_hr_w;
-+        while (col < out_w) {
-+            int n = g_hr_w - vx;
-+            if (n > out_w - col) n = out_w - col;
-+            int i = 0;
-+#ifdef __wasm_simd128__
-+            for (; i+8 <= n; i += 8)
-+                web_scanout8(dst+col+i, src+vx+i);
-+#endif
-+            for (; i < n; ++i)
-+                dst[col+i] = rgb555_to_argb(src[vx+i]);
-+            col += n;
-+            vx = 0;
-         }
+-        }
++        web_scanout_row(dst, src, hx % g_hr_w, g_hr_w, out_w);
 +        count += out_w;
      }
 

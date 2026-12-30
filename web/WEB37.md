@@ -205,3 +205,88 @@ Compare within this table. Host timing varies between runs, particularly
 during warmup. For example, the 3.7.2 filtered 4× runs ranged from 45.67
 to 59.63 ms. These are synthetic renderer measurements, not full-game
 timings. Both filtered 4× medians exceed a 16.7 ms frame budget.
+
+## Web 3.7.4
+
+Filtered sprites now decode two source rows in chunks of up to 256 texels.
+A temporary 1,040-byte array holds the vertical pairs and their neighbors.
+It is local to the current row so it cannot retain an old palette. At 1×,
+2× and 4×, each group of four output pixels has a fixed horizontal sampling
+pattern. The 3× path keeps the original floating-point division because
+rounding can change the weight of the middle subpixel. Potentially
+overlapping VRAM reads still follow the original pixel order.
+
+At 1×, ordinary unmasked rectangle copies now use the same per-row memmove
+as the high resolution path. Fills split at the horizontal wrap boundary
+and native display conversion processes eight pixels at a time.
+
+### Renderer comparison
+
+Run from the repository root with a configured web build and Emscripten.
+The optional `--renderer` argument compares both the header and the patch
+to gpu_sw_renderer.c, using the same submodule and staged support headers.
+
+```sh
+bash web/compare-hires.sh build-web-optimized fb49872 --renderer
+bash web/test-hires.sh build-web-optimized
+```
+
+Median ms per synthetic frame in Node, four runs per build in ABBA ABBA
+order. Each run produced the same image digests. Compare within this table
+because test host load changes across sessions.
+
+| Scene | 3.7.3 | 3.7.4 |
+| --- | ---: | ---: |
+| 1× fill, copy and display conversion | 0.49 | 0.08 |
+| 2× mixed | 4.08 | 3.98 |
+| 2× filtered | 13.44 | 10.00 |
+| 3× mixed | 7.23 | 7.35 |
+| 3× filtered | 24.90 | 21.06 |
+| 4× mixed | 11.31 | 11.73 |
+| 4× filtered | 39.83 | 31.19 |
+
+The 1× case isolates three operations on a 320×240 buffer. The mixed and
+filtered cases include sprites, triangles and scanout. The 4× mixed median
+rose by 0.42 ms, and 4× filtered still exceeds a 16.7 ms frame budget.
+These results cannot establish sustained gameplay speed on a MacBook.
+
+The separate correctness tests compare native VRAM, scaled surfaces,
+dirty rows, texture cutouts, all 65,536 native pixel values, 262,144
+individual samples and 5,632 sprite rows. The row cases include nonzero
+clip offsets, wrapped texture pages, palette changes, multiple chunks
+and untouched tails.
+
+### Browser comparison
+
+Run the staged player in Chromium with a synthetic PS-X program. This
+requires Python Playwright, Pillow and pycdlib. Supply the directory from
+`stage-disc.py` for each build.
+
+```sh
+python web/test-disc-only.py /path/to/staged-player --benchmark sprites --scale 4 --bilinear
+```
+
+The program draws a striped 32×24 direct-color sprite about 46 times per
+tick, interleaved with RAM loads and stores. The test checks the stripes,
+filter, scale, guest instruction count and idle skipping. It discards two
+reporting windows after boot, then collects six. The same small rectangle
+is redrawn repeatedly, so this isolates filtering in the player without
+the presentation cost of a continuously changing scene.
+
+With 4× bilinear filtering in headless Chromium, two runs per build in
+ABBA order gave these medians over 12 reporting windows per build.
+The thread estimate uses one value per run from Chromium's thread clock.
+
+| Metric | 3.7.3 | 3.7.4 |
+| --- | ---: | ---: |
+| Work including rasterization, ms per tick | 8.01 | 7.89 |
+| Draw including presentation, ms per tick | 2.61 | 2.37 |
+| Estimated main-thread CPU, ms per tick | 11.62 | 11.37 |
+| Presented FPS | 59.78 | 59.80 |
+| Interpreted instructions per tick | 282,584 | 282,584 |
+
+Both builds recorded zero skipped presentations, underruns and dropped
+audio in those windows. The small CPU difference is comparable to
+run-to-run variation. Draw measures submission time and cannot establish
+a filtering gain. The isolated renderer test above shows where the
+larger savings occur. The browser test does not cover race or movie audio.
