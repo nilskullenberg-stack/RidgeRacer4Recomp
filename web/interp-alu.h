@@ -349,6 +349,16 @@ static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *
     } else if (op == 0 && funct_field(slot) == 0x21) value = x + y;
     else if (op == 0 && funct_field(slot) == 0x25) value = x | y;
     else if (op == 0 && funct_field(slot) == 0x26) value = x ^ y;
+    // Bitstream loops often shift the next word or mask a field in the
+    // slot. Keep the same operand roles and link visibility as web_basic_alu.
+    else if (op == 12) value = x & imm16_field(slot);
+    else if (op == 13) value = x | imm16_field(slot);
+    else if (op == 14) value = x ^ imm16_field(slot);
+    else if (op == 0 && funct_field(slot) == 0x24) value = x & y;
+    else if (op == 0 && !a && funct_field(slot) == 0) value = y << shamt_field(slot);
+    else if (op == 0 && !a && funct_field(slot) == 2) value = y >> shamt_field(slot);
+    else if (op == 0 && !a && funct_field(slot) == 3)
+        value = (uint32_t)((int32_t)y >> shamt_field(slot));
     else return 0;
 
     // The reservation above includes any pending batch. Neither charge

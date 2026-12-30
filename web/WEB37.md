@@ -290,3 +290,69 @@ audio in those windows. The small CPU difference is comparable to
 run-to-run variation. Draw measures submission time and cannot establish
 a filtering gain. The isolated renderer test above shows where the
 larger savings occur. The browser test does not cover race or movie audio.
+
+## Web 3.7.5
+
+A slow intro can sound stretched even when the audio queue is full.
+For example, at 57% game speed with 112 ms queued and zero missing audio,
+the player produces less sound per real second. Adaptive audio lowers the
+playback rate to match. With 28 ms of work, 0.9 ms of drawing and 0.3 ms
+of waiting per tick, even free drawing would miss the 16.68 ms target.
+
+The disc player now executes more branches and their following shifts or
+logical operations together. It still checks the next device deadline and
+charges both instructions. This optimization applies with Movie Assist
+on or off. Its effect depends on which instructions the game executes.
+
+Movie Assist can now go beyond +3 during sustained CPU overload with
+active 24-bit video decoding. That reduces the number of guest instructions
+available per tick. If decoder activity falls too far, the player returns
+to the previous limit. The meter shows **Decoder protection active**.
+See [the timing rules and tradeoffs](README.md#slow-intro-movies).
+If a movie skips or loses sync, turn off **Graphics → Advanced → Help
+slow movies keep pace**. Normal race timing is unchanged.
+
+### Worker comparison
+
+Use the same test script for both staged releases. Run in the order
+3.7.4, 3.7.5, 3.7.5, 3.7.4. The first command uses the streaming worker
+and disables Movie Assist to hold guest work constant.
+
+```sh
+python3 web/test-disc-only.py "$STAGE" --benchmark stream --worker
+python3 web/test-disc-only.py "$STAGE" --benchmark stream --assist --cpu-throttle 5
+g++ -std=c++17 -O2 -Wall -Wextra -Werror web/test-movie-timing.cpp -o /tmp/r4-timing
+/tmp/r4-timing
+```
+
+The worker test sends synthetic macroblocks to the video decoder between
+short RAM loops. One shift in a branch delay slot repeats thousands of
+times, deliberately stressing the new optimization. The display is static.
+Each headless Chromium run discards two warmup windows and collects six.
+Timing values below are medians across 12 windows per build.
+
+| Worker at 1× | 3.7.4 | 3.7.5 |
+| --- | ---: | ---: |
+| Work per tick | 19.15 ms | 8.26 ms |
+| Draw per tick | 0.88 ms | 1.38 ms |
+| Speed | 70.9% | 100.0% |
+| Meter FPS | 42.47 | 59.96 |
+| Interpreted instructions per tick | 282,309 | 282,309 |
+| Total missing audio | 290.2 ms | 0 ms |
+
+Both builds reported zero skipped presentations and dropped audio.
+Median work per run varied from 17.83 to 22.49 ms on 3.7.4 and from
+8.05 to 8.51 ms on 3.7.5. Work is elapsed time and includes scheduling
+delays. The browser's main-thread CPU clock excludes worker execution.
+
+The second command is a separate stress test with assist enabled on the
+main thread. In one run per build at 5× CPU slowdown, median speed rose
+from 25.8% to 31.9%. Both still ran out of audio. In the measured windows
+3.7.5 returned from +7 to +3 as the synthetic decoder command rate fell.
+Disabling assist restored the full guest instruction budget in both builds.
+
+The C++ test exercises overload, recovery, counter wrap, prolonged decoder
+silence and falling decoder throughput. The WebAssembly interpreter tests
+also check 6,720 branch pairs and 81,920 timing cases against stepped
+execution. These tests do not measure the retail movie, race speed,
+audio sync or sustained performance on Apple silicon.

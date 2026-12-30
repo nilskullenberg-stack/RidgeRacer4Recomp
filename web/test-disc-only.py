@@ -76,7 +76,7 @@ def write_test_disc(folder, workload=None):
 
     # In 24-bit movie mode the 320-pixel scanout occupies 480 VRAM words.
     # Fill with 0x7fff words. Each RGB channel then reads either 127 or 255.
-    movie = workload in ('movie', 'busy')
+    movie = workload in ('movie', 'busy', 'stream')
     for value in (0, 0x08000011 if movie else 0x08000001, 0x05000000, 0x06c60260, 0x07042018, 0x03000000):
         gpu(value)
     fill = (0x02ffffff, 0, 0x00f001e0) if movie else (0x0200ff00, 0, 0x00f00140)
@@ -86,6 +86,17 @@ def write_test_disc(folder, workload=None):
         # Wait for an IRQ by polling a stable RAM word, with a load delay
         # slot and branch delay slot as in a typical disc streaming loop.
         code.extend([0x3c0a8010, 0xad400000, 0x8d4b0000, 0, 0x1160fffd, 0])
+    elif workload == 'stream':
+        # Issue real 24-bit MDEC commands between RAM loops. Each command
+        # decodes one flat macroblock. No external movie or disc is needed.
+        # The inner loop shifts a word in the branch delay slot.
+        code.extend([0x3c0a8010, 0x240b0055])
+        start = len(code)
+        for value in (0x30000006, *([0xfe000000] * 6)):
+            gpu(value, 0x1820)
+        code.extend([0x240c2000, 0xad4b0000, 0x8d4d0000, 0x258cffff,
+                     0x01ac5826, 0x1580fffb, 0x000b5842])
+        code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0])
     elif workload == 'busy':
         # Active 24-bit scanout with the same bounded RAM loop as quads.
         # No GPU writes or stable waits during measurement.
@@ -181,14 +192,14 @@ def write_test_disc(folder, workload=None):
     (folder / 'demo.cue').write_text('FILE "demo.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
 
 
-def check(root, folder, workload=None, scale=1, assist=False, throttle=1, bilinear=False):
+def check(root, folder, workload=None, scale=1, assist=False, throttle=1, bilinear=False, worker=False):
     requests = []
     origin = 'https://player.test/'
     assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'apex.webp'}
 
     def serve(route):
         request = route.request
-        name = request.url.removeprefix(origin) or 'index.html'
+        name = request.url.removeprefix(origin).split('?', 1)[0] or 'index.html'
         requests.append((request.method, name))
         if request.method != 'GET' or name not in assets:
             return route.abort()
@@ -200,7 +211,9 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
         page = browser.new_page(viewport={'width': 1200, 'height': 780})
         page.set_default_timeout(60000)
         page.route('**/*', serve)
-        page.goto(origin)
+        page.goto(origin + ('?worker=1' if worker else ''))
+        if worker:
+            page.wait_for_function('Module.cpuWorker === true')
         picker = page.locator('#pickArea.picker input')
         picker.wait_for(state='attached')
         if workload:
@@ -221,7 +234,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                     return report(...args);
                 };
             }''', [scale, bilinear])
-        if workload == 'busy' and not assist:
+        if workload in ('busy', 'stream') and not assist:
             page.evaluate("""() => {
                 const el = document.getElementById('movieAssist');
                 if (!el) return;  // Compare earlier builds without assist.
@@ -230,7 +243,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
             }""")
         picker.set_input_files([folder / 'demo.cue', folder / 'demo.bin'])
         page.wait_for_selector('#launch', state='hidden')
-        if workload in ('movie', 'busy'):
+        if workload in ('movie', 'busy', 'stream'):
             # The BIOS also flashes white on boot. Wait for the requested
             # 24-bit mode before checking pixels or starting the clock.
             page.wait_for_function('Module.sourceSize?.[3] && Module.sourceSize[0] === 320', polling=250)
@@ -238,7 +251,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
             page.wait_for_timeout(1000)
             png = page.screenshot(timeout=15000)
             r, g, b = Image.open(io.BytesIO(png)).convert('RGB').getpixel((600, 425))
-            if workload in ('movie', 'busy'):
+            if workload in ('movie', 'busy', 'stream'):
                 if min(r, g, b) >= 120 and max(r, g, b) > 180:
                     break
             elif g > 220 and r < 25 and b < 25:
@@ -280,7 +293,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                 return values.get('ThreadTime'), values['Timestamp']
 
             # An unconstrained browser may never enter Movie Assist. Apply
-            # pressure only after boot and leave time for all three steps.
+            # pressure only after boot and allow several adjustment windows.
             if throttle > 1:
                 session.send('Emulation.setCPUThrottlingRate', {'rate': throttle})
                 page.evaluate('samples.length = 0')
@@ -299,11 +312,14 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                      'work_ms', 'draw_ms', 'wait_ms', 'skipped', 'instructions']
             # Guest instruction counts per NTSC tick on the pinned runtime.
             # Catch skipped execution while allowing partial reporting windows.
+            if workload == 'stream':
+                assert any(row[11] > 0 for row in samples), 'No MDEC activity'
             if workload in ('poll', 'movie'):
                 assert all(row[13] > 0 and row[10] > 0 for row in samples), samples
             elif assist:
-                assert all(row[13] == 0 and 90000 < row[10] < 286000 and
-                           row[14] in range(4) for row in samples), samples
+                cap = 8 if workload == 'stream' else 3
+                assert all(row[13] == 0 and 55000 < row[10] < 286000 and
+                           row[14] in range(cap + 1) for row in samples), samples
                 # With the additional wait on every instruction, including
                 # delay slots, the loop costs about 2 + wait cycles per word.
                 for previous, row in zip(samples, samples[1:]):
@@ -320,22 +336,23 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                 assert all(row[14] == 0 and abs(row[10] - 282500) < 2825
                            for row in restored), restored
             else:
-                expected = {'memory': 326804, 'calls': 564480, 'compare': 564480, 'branches': 564480, 'quads': 284970, 'sprites': 282700, 'busy': 282500}[workload]
+                expected = {'memory': 326804, 'calls': 564480, 'compare': 564480, 'branches': 564480, 'quads': 284970, 'sprites': 282700, 'busy': 282500, 'stream': 282500}[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
                 # Changing registers or writes must prevent skipping work.
                 assert all(row[13] <= 0 for row in samples), samples
             names.extend(['decode_ms', 'scale', 'idle_cycles', 'movie_stall'])
-            if workload in ('movie', 'busy'):
+            if workload in ('movie', 'busy', 'stream'):
                 width, height, factor, movie = page.evaluate('Module.sourceSize')
                 assert movie and width == 320 and height > 0 and factor == 1, (width, height, factor, movie)
             surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
             assert surface[0] * 3 == surface[1] * 4 and surface[0] >= 320 * scale, surface
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
-            result = dict(workload=workload, scale=scale, canvas=surface, throttle=throttle, bilinear=bilinear,
+            result = dict(workload=workload, worker=worker, scale=scale, canvas=surface, throttle=throttle, bilinear=bilinear,
                           medians=medians, samples=samples)
             rate = 59.94 * sum(row[1] for row in samples) / len(samples)
-            if (start_cpu is not None and end_cpu is not None and end_cpu > start_cpu
+            # Chromium's page clock excludes a dedicated worker.
+            if (not worker and start_cpu is not None and end_cpu is not None and end_cpu > start_cpu
                     and end_time > start_time and rate > 0):
                 result['thread_ms_per_tick'] = round(
                     1000 * (end_cpu - start_cpu) / ((end_time - start_time) * rate), 4)
@@ -381,23 +398,26 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'quads', 'sprites', 'poll', 'movie', 'busy'],
+    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'quads', 'sprites', 'poll', 'movie', 'busy', 'stream'],
                         help='Report six steady-state samples after boot, using the configured entry PC')
-    parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on the busy benchmark')
+    parser.add_argument('--worker', action='store_true', help='Use the streaming CPU worker for a benchmark')
+    parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on busy or stream benchmarks')
     parser.add_argument('--cpu-throttle', default=1, type=int, choices=range(1, 7),
                         help='Chromium CPU slowdown factor during a benchmark, after boot')
     parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads or sprites test')
     args = parser.parse_args()
+    if args.worker and (not args.benchmark or args.cpu_throttle != 1):
+        parser.error('--worker needs a benchmark without main-thread throttling')
     if args.bilinear and args.benchmark not in ('quads', 'sprites'):
         parser.error('--bilinear requires --benchmark quads or sprites')
     if args.cpu_throttle != 1 and not args.benchmark:
         parser.error('--cpu-throttle requires --benchmark')
-    if args.assist and args.benchmark != 'busy':
-        parser.error('--assist requires --benchmark busy')
+    if args.assist and args.benchmark not in ('busy', 'stream'):
+        parser.error('--assist requires --benchmark busy or stream')
     if args.scale != 1 and not args.benchmark:
         parser.error('--scale requires --benchmark')
     with TemporaryDirectory() as tmp:
         write_test_disc(Path(tmp), args.benchmark)
-        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist, args.cpu_throttle, args.bilinear)
+        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist, args.cpu_throttle, args.bilinear, args.worker)
         if not args.benchmark:
             print('Disc-only player booted the test program locally.')
