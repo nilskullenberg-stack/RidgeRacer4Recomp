@@ -151,7 +151,7 @@
 +                if (sdl_audio_device) psx_sdl_audio_unlock(sdl_audio_device);
              }
              muted = 1;
-@@ -5301,5 +5356,45 @@
+@@ -5301,5 +5356,47 @@
  static void netplay_hold_last_present_tick(void);
 
 +extern "C" void web_scanout15(const GpuDisplayInfo*, uint32_t*, uint32_t, uint32_t);
@@ -161,10 +161,12 @@
 +static int web_source_w, web_source_h, web_active_scale, web_movie;
 +#ifdef R4_DISC_ONLY
 +extern "C" unsigned web_movie_stall;
-+static unsigned web_slow_windows, web_fast_windows;
++#include "movie-timing.h"
++static WebMovieTiming web_timing;
 +static bool web_movie_auto;
 +static void web_reset_movie() {
-+    web_movie_stall = web_slow_windows = web_fast_windows = 0;
++    web_movie_stall = 0;
++    web_timing.reset(mdec_get_decode_count());
 +}
 +#endif
 +extern "C" void web_detail_frame(unsigned, int);
@@ -197,7 +199,7 @@
 +    ++web_presents;
      uint64_t now;
      uint32_t gap;
-@@ -5591,4 +5686,22 @@
+@@ -5591,4 +5688,22 @@
          return;
      }
 +    // Sample both browser ports together. Buttons arrive active-low.
@@ -220,13 +222,13 @@
 +    }
      int n = g_offline_pad_count;
      if (n < 1) n = 1;
-@@ -7063,4 +7176,5 @@
+@@ -7063,4 +7178,5 @@
      }
 
 +    WebDrawScope draw_scope;
      /* ---- Display from our VRAM ---- */
      probe_reached = 1;
-@@ -7109,4 +7223,17 @@
+@@ -7109,4 +7225,17 @@
              return ep;
          }
 +        if (s_force_present_after_load || s_disabled_frame_presented) web_scanout_cache.reset();
@@ -244,14 +246,14 @@
 +        } else skip_phase = 0;
          s_disabled_frame_presented = false;
          s_force_present_after_load = false;
-@@ -7235,5 +7362,5 @@
+@@ -7235,5 +7364,5 @@
              active_scale = 1;
          else
 -            active_scale = (g_video_scale > 1 && !di.depth24) ? g_video_scale : 1;
 +            active_scale = (g_video_scale > 1 && !di.depth24 && !web_compare) ? g_video_scale : 1;
 
          if (wide_present) {
-@@ -7281,9 +7408,5 @@
+@@ -7281,9 +7410,5 @@
                  depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
              } else {
 -                for (uint32_t y = 0; y < h; y++) {
@@ -262,7 +264,7 @@
 +                web_scanout15(&di, sdl_pixel_buf, present_w, h);
              }
          }
-@@ -7356,4 +7479,8 @@
+@@ -7356,4 +7481,8 @@
      int src_w = (int)present_w * active_scale;
      int src_h = (int)present_h * active_scale;
 +    web_source_w = src_w;
@@ -271,7 +273,7 @@
 +    web_movie = depth24_frame;
      if (local_viewport_crop_applied && src_w >= 2)
          src_w /= 2;
-@@ -7381,4 +7508,40 @@
+@@ -7381,4 +7510,40 @@
      if (!sdl_renderer || !sdl_texture)
          return ep;
 +    if (EM_ASM_INT({
@@ -312,7 +314,7 @@
 +    }
      SDL_Rect src = { 0, 0, src_w, src_h };
      SDL_UpdateTexture(sdl_texture, &src, sdl_pixel_buf,
-@@ -7418,11 +7581,10 @@
+@@ -7418,11 +7583,10 @@
       * into the pad/unwritten row. Restore AA scale mode for 15-bit frames. */
      {
 -        static int s_sw_scale_nearest = -1;
@@ -327,7 +329,7 @@
 +            web_last_nearest = want_nearest;
          }
      }
-@@ -7529,5 +7691,251 @@
+@@ -7529,5 +7693,243 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -460,20 +462,8 @@
 +    unsigned stall = 0;
 +#ifdef R4_DISC_ONLY
 +    stall = web_movie_stall;
-+    // Only reduce guest CPU throughput during sustained 24-bit overload.
-+    // Keep device deadlines intact and restore one step at a time with headroom.
 +    if (web_movie && web_movie_auto && !psx_netplay_active()) {
-+        web_slow_windows = speed < 0.94 && work > 11 && interpreted > 60000
-+            ? web_slow_windows + 1 : 0;
-+        web_fast_windows = speed > 0.985 && work + draw < 9
-+            ? web_fast_windows + 1 : 0;
-+        if (web_slow_windows >= 2 && stall < 3) {
-+            ++web_movie_stall;
-+            web_slow_windows = 0;
-+        } else if (web_fast_windows >= 5 && stall) {
-+            --web_movie_stall;
-+            web_fast_windows = 0;
-+        }
++        web_timing.report(web_movie_stall, frames, speed, work, draw, interpreted);
 +    } else web_reset_movie();
 +#endif
 +    last_idle = g_idle_skip_cycles;
@@ -493,6 +483,9 @@
 +    }, fill - output, output, missing - outputMissing, outputMissing,
 +       web_profile_gpu, web_raster_ms / frames, (double)web_primitives / frames);
 +#ifdef R4_DISC_ONLY
++    if (web_movie) EM_ASM({
++        Module['runtimeProfile'].movieLimited = !!$0;
++    }, web_timing.limited);
 +    if (web_profile_cpu) EM_ASM({
 +        Object.assign(Module['runtimeProfile'], {lookups:$0, collisions:$1, secondHits:$2, misses:$3, ways:$4});
 +    }, web_cache_lookups, web_cache_conflicts, web_cache_second, web_cache_misses, web_cache_mode ? 2 : 1);
@@ -546,6 +539,7 @@
 +    gpu_get_display_info(&mode);
 +    if (!web_movie_auto || !mode.depth24 || mode.disabled || request || psx_netplay_active())
 +        web_reset_movie();
++    else web_timing.tick(web_movie_stall, mdec_get_decode_count());
 +#endif
 +    const int requested = (video >> 8) & 7;
 +    if (requested >= 1 && requested <= SW_MAX_INTERNAL_SCALE && requested != g_video_scale)
@@ -579,7 +573,7 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -11327,4 +11735,13 @@
+@@ -11327,4 +11729,13 @@
                  extern int g_idle_skip_enabled;
                  const char *idle_env = std::getenv("PSX_IDLE_SKIP");
 +                // Local disc execution spends much of the movie waiting for IRQs.
@@ -593,26 +587,26 @@
 +                if (idle_mode >= 0) idle_env = idle_mode ? "1" : "0";
                  g_idle_skip_enabled = idle_env
                      ? (idle_env[0] == '1' ? 1 : 0)
-@@ -12182,4 +12599,5 @@
+@@ -12182,4 +12593,5 @@
      };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-@@ -12191,4 +12609,5 @@
+@@ -12191,4 +12603,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13256,4 +13675,6 @@
+@@ -13256,4 +13669,6 @@
       * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
       * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
 +    // Allocate the matching render targets once, after disc selection.
 +    g_video_scale = EM_ASM_INT({ return Module['videoScale'](); });
      if (g_video_scale < 1) g_video_scale = 1;
      if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
-@@ -13283,5 +13704,8 @@
+@@ -13283,5 +13698,8 @@
      const int requested_scale = g_video_scale;
      g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
 -    gr_set_texture_filter(g_video_texfilter);
@@ -622,7 +616,7 @@
 +    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
      /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
       * with both off every setter below leaves the tracking caches disabled and
-@@ -13605,11 +14029,14 @@
+@@ -13605,11 +14023,14 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
@@ -640,7 +634,7 @@
 +        if (sdl_audio_device || web_worklet) {
              if (!legacy) {
                  rab_config cfg; rab_config_defaults(&cfg);
-@@ -13617,9 +14044,14 @@
+@@ -13617,9 +14038,14 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // The worklet has a second, independently sized output ring.
@@ -656,7 +650,7 @@
 +            if (sdl_audio_device) (void)psx_sdl_audio_resume(sdl_audio_device);
          }
      }
-@@ -13634,5 +14066,7 @@
+@@ -13634,5 +14060,7 @@
  #endif
 
 -    Uint32 win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
@@ -665,7 +659,7 @@
 +    Uint32 win_flags = SDL_WINDOW_SHOWN;
      if (g_video_renderer == 1) {
          configure_core_gl_context_attributes();
-@@ -13650,6 +14084,9 @@
+@@ -13650,6 +14078,9 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
 -    int game_w = g_video_win_w, game_h = 0;
@@ -677,7 +671,7 @@
 +    int game_w = g_video_win_w, game_h = 480 * g_video_scale;
      sdl_window = SDL_CreateWindow(
          window_title.c_str(),
-@@ -14077,4 +14514,11 @@
+@@ -14077,4 +14508,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {

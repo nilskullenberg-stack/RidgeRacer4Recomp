@@ -256,13 +256,23 @@ Never stage the output of a personal game build.
 ### Slow intro movies
 
 In **Graphics → Advanced**, **Help slow movies keep pace** is on by default
-for the disc player. After two consecutive slow reports with high interpreter
-work during 24-bit playback, it adds up to three wait cycles per guest
-instruction. The expanded meter reports the active adjustment. The CPU
-gets fewer instructions per video tick while devices keep their usual
-clock. This can sacrifice movie frames. Turn it off if a movie stutters,
-stalls or falls out of sync. Returning to 15-bit display restores normal
-timing, as does unchecking the setting during playback.
+for the disc player. The expanded meter shows **Movie assist** during CPU
+overload. A low audio rate with a nonempty queue and zero missing audio
+means that playback has slowed with emulation. Extra buffering won't
+recover that time.
+
+After two consecutive slow reports during 24-bit playback, the player can
+give the interpreted CPU fewer instructions per tick. Device clocks keep
+their usual rate. The player can now go above +3 to a maximum of +8 extra
+cycles per instruction while the video decoder is active. At +3 the
+player measures the rate of decoder commands per guest tick. If the rate
+falls below 60% of that reference for two reports or no commands arrive
+for 18 ticks, **Decoder protection active** indicates a return to the +3
+limit. This measures decoder activity and cannot verify audiovisual sync.
+
+This can sacrifice movie frames. Turn off the setting if a movie stutters,
+stalls or falls out of sync. The player clears the adjustment on leaving
+24-bit playback, disabling assist, saving, loading or resuming a hidden tab.
 
 ### Comparing disc-only builds
 
@@ -271,6 +281,8 @@ Run each command against both staged directories. Repeat in reverse order
 to check for background load and warm-up effects.
 
 ```sh
+python3 web/test-disc-only.py build/hosted --benchmark stream --worker
+python3 web/test-disc-only.py build/hosted --benchmark stream --assist --cpu-throttle 5
 python3 web/test-disc-only.py build/hosted --benchmark movie --scale 2
 python3 web/test-disc-only.py build/hosted --benchmark busy
 python3 web/test-disc-only.py build/hosted --benchmark busy --assist
@@ -284,6 +296,14 @@ python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4 --bilinear
 python3 web/test-disc-only.py build/hosted --benchmark sprites --scale 4 --bilinear
 ```
+
+The stream test issues 24-bit MDEC commands to decode a synthetic flat
+macroblock between RAM loops with a shift instruction in a branch delay
+slot. The `--worker` flag uses the streaming backend. This omits the
+main-thread CPU estimate because it excludes the worker. CPU throttling
+is available only in main-thread tests. Run without `--assist` for a
+fixed guest instruction budget. The stream test uses a static display
+and does not simulate a retail cinematic or continuous disc reads.
 
 The busy test keeps the 24-bit display active and writes to RAM in a loop
 so idle detection cannot fast-forward it. Run without assist to compare

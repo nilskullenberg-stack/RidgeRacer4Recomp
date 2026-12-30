@@ -176,16 +176,18 @@ static void check_pairs(void) {
     const uint32_t jr = 0x03e00008;
     const uint32_t branches[] = {jal, jal & ~(1u << 26), jr, 0x1043ffff,
                                  0x1443ffff, 0x1840ffff, 0x1c40ffff};
-    const uint32_t slots[] = {0, 0x24420001, 0x03e07821, 0x0000f825, 0x03e21026};
+    const uint32_t slots[] = {0, 0x24420001, 0x03e07821, 0x0000f825, 0x03e21026,
+                              0x33e2ffff, 0x34431234, 0x3862fc01, 0x00431024,
+                              0x00031fc0, 0x001f1102, 0x00031fc3};
     uint8_t *code = ram + (pc & 0x1fffff);
     uint8_t *callee = ram + (target & 0x1fffff);
     memcpy(callee, &jr, 4);
     g_psx_icache_active = 0;
     psx_next_service_cycle = 200;
     g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
-    for (unsigned i = 0; i < 2800; ++i) {
+    for (unsigned i = 0; i < 6720; ++i) {
         unsigned which = i % 7;
-        uint32_t branch = branches[which], slot = slots[(i / 7) % 5];
+        uint32_t branch = branches[which], slot = slots[(i / 7) % (sizeof slots / sizeof *slots)];
         memcpy(code + 4, &slot, 4);
         CPUState cpu = {0};
         cpu.gpr[31] = 0x80012340;
@@ -254,7 +256,7 @@ static void check_pairs(void) {
     psx_next_service_cycle = cycles + 2;
     assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred));
     assert(!transferred && cycles == psx_cycle_count && !memcmp(&before, &cpu, sizeof cpu));
-    puts("2,800 fused branch and call pairs, segment tags and fallbacks passed.");
+    puts("6,720 fused branch and call pairs, segment tags and fallbacks passed.");
 }
 
 // Compare every retired prefix to the old single-step Movie Assist cadence.
@@ -266,8 +268,8 @@ static void check_movie(void) {
     uint8_t *code = ram + (pc & 0x1fffff);
     g_psx_icache_active = 0;
     unsigned pairs = 0, pending_rejects = 0;
-    for (unsigned wait = 1; wait <= 3; ++wait)
-    for (unsigned room = 1; room <= 40; ++room)
+    for (unsigned wait = 1; wait <= 8; ++wait)
+    for (unsigned room = 1; room <= 64; ++room)
     for (unsigned mode = 0; mode < 5; ++mode)
     for (unsigned i = 0; i < 32; ++i) {
         uint32_t ops[5];
@@ -297,7 +299,7 @@ static void check_movie(void) {
         if (mode == 1 && n == 1 && pending) ++pending_rejects;
         if (mode == 1) assert(n <= 1);
         if (mode == 2) assert(!transfer);
-        if (room == 40 && mode != 1 && mode != 2) assert(transfer);
+        if (room == 64 && mode != 1 && mode != 2) assert(transfer);
         psx_cycle_count = 100;
         g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
         for (unsigned k = 0; k < n; ++k) {
@@ -317,7 +319,7 @@ static void check_movie(void) {
                g_psx_cyc_batch_limit == limit);
     }
     assert(pairs && pending_rejects);
-    puts("19,200 Movie Assist prefixes, branch slots, pending loads and deadlines passed.");
+    puts("81,920 Movie Assist prefixes, branch slots, pending loads and deadlines passed.");
 }
 
 static void check_narrow(void) {

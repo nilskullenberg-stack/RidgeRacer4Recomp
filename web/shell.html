@@ -280,7 +280,7 @@ body.contrast button,body.contrast select {border-color:currentColor}
   </symbol>
 </svg>
 <header>
-<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player · <span id="release">3.7.4</span></span></div>
+<div class="brand"><svg viewBox="0 0 405 124" aria-label="R4"><use href="#r4"/></svg><span class="version">Web Player · <span id="release">3.7.5</span></span></div>
 <nav aria-label="Player">
 <button id="capture" aria-label="Capture" hidden title="Save a race frame as launcher artwork"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>Capture</button>
 <button id="states" title="F2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6"/></svg>Save states</button>
@@ -490,7 +490,7 @@ body.contrast button,body.contrast select {border-color:currentColor}
 <label id="pitchBox" hidden><input type="checkbox" id="preservePitch"> Keep pitch during slowdowns</label>
 <p>Adaptive audio slows playback to reduce gaps. Keep pitch uses short overlapping sounds to limit pitch changes. Turn it off if you hear echoes.</p>
 <label><input type="checkbox" id="movieAssist"> Help slow movies keep pace</label>
-<p>During 24-bit playback, the disc player can give the game fewer CPU cycles per second of video. Turn this off if movies skip or stall. Races use normal timing.</p>
+<p>The player reduces CPU work during slow 24-bit movies. Extra help above +3 requires active video decoding. This can skip movie frames. Turn it off if video stalls or falls out of sync. Races use normal timing.</p>
 <details id="systems"><summary>Performance, audio and accessibility</summary>
 <label>Output reserve<select id="audioReserve"><option value="28">Adaptive</option><option value="18">Responsive</option><option value="72">Extra cushion</option></select></label>
 <p>More reserve helps with occasional stalls and can delay sound. Available with AudioWorklet.</p>
@@ -669,6 +669,7 @@ var Module = {
       if (idle >= 0) details += '\nIdle skip ' + Math.round(idle) + ' cycles/frame';
     }
     if (stall) details += '\nMovie assist +' + stall + ' cycles/instruction';
+    if (stall && Module.runtimeProfile?.movieLimited) details += '\nDecoder protection active';
     if (Module.reusedFrames) details += "\nIdentical frames reused " + Module.reusedFrames;
     const p = Module.runtimeProfile;
     if (p) {
