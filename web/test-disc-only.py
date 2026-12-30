@@ -100,6 +100,23 @@ def write_test_disc(folder, workload=None):
             code.extend([0xad4b0000 + offset, 0x8d4d0000 + offset, 0x258c0001, 0x01ab7021,
                          0x000e7840, 0x01ec5826, 0x316effff, 0x01cb5825])
         code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0x256b0001])
+    elif workload == 'sprites':
+        # A red direct-color texture with blue bands exercises real filter
+        # weights alongside solid interiors. Keep the display center green.
+        for value in (0xe3000000, 0xe403bd3f, 0xe5000000, 0xe100010a,
+                      0x020000ff, 640, 0x00180020):
+            gpu(value, 0x1810)
+        for row in (2, 7, 15, 20):
+            for value in (0x02ff0000, (row << 16) | 640, 0x00030020):
+                gpu(value, 0x1810)
+        code.extend([0x3c0a8010, 0x240b0055])
+        start = len(code)
+        for value in (0x65808080, 0x00240028, 0, 0x00180020):
+            gpu(value, 0x1810)
+        # Roughly 46 draws per tick, interleaved with main RAM traffic.
+        code.extend([0x240c0400, 0xad4b0000, 0x8d4d0000, 0x258cffff,
+                     0x01ac5826, 0x1580fffb, 0x256b0001])
+        code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0])
     elif workload == 'quads':
         # Make an opaque red texture at (640,0) in VRAM and draw textured
         # quads at (40,36)..(72,60). Leave the green center visible.
@@ -229,12 +246,27 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
         else:
             raise AssertionError('Test program did not produce the expected display')
         if workload:
-            if workload == 'quads':
+            if workload in ('quads', 'sprites'):
                 rect = page.locator('#canvas').bounding_box()
-                point = (round(rect['x'] + rect['width'] * 56 / 320),
-                         round(rect['y'] + rect['height'] * 48 / 240))
-                r, g, b = Image.open(io.BytesIO(png)).convert('RGB').getpixel(point)
-                assert r > 220 and g < 25 and b < 25, (point, r, g, b)
+                image = Image.open(io.BytesIO(png)).convert('RGB')
+                x = round(rect['x'] + rect['width'] * 56 / 320)
+                if workload == 'quads':
+                    point = (x, round(rect['y'] + rect['height'] * 48 / 240))
+                    r, g, b = image.getpixel(point)
+                    assert r > 220 and g < 25 and b < 25, (point, r, g, b)
+                else:
+                    # Active scanout can be 232 lines with padding in a
+                    # 240-line canvas. Check the stripe sequence across the
+                    # sprite, ignoring blended pixels along each edge.
+                    bands = []
+                    for y in range(32, 68):
+                        point = (x, round(rect['y'] + rect['height'] * y / 240))
+                        r, g, b = image.getpixel(point)
+                        if g < 25 and max(r, b) > 220 and min(r, b) < 25:
+                            color = 'R' if r > b else 'B'
+                            if not bands or bands[-1] != color:
+                                bands.append(color)
+                    assert 'BRBRBRB' in ''.join(bands), bands
             # Discard two reporting intervals after the screenshot and boot.
             page.evaluate('samples.length = 0')
             # Distinguish renderer CPU usage from wall time lost to other
@@ -288,7 +320,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                 assert all(row[14] == 0 and abs(row[10] - 282500) < 2825
                            for row in restored), restored
             else:
-                expected = {'memory': 326804, 'calls': 564480, 'compare': 564480, 'branches': 564480, 'quads': 284970, 'busy': 282500}[workload]
+                expected = {'memory': 326804, 'calls': 564480, 'compare': 564480, 'branches': 564480, 'quads': 284970, 'sprites': 282700, 'busy': 282500}[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
                 # Changing registers or writes must prevent skipping work.
@@ -349,15 +381,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'quads', 'poll', 'movie', 'busy'],
+    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'quads', 'sprites', 'poll', 'movie', 'busy'],
                         help='Report six steady-state samples after boot, using the configured entry PC')
     parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on the busy benchmark')
     parser.add_argument('--cpu-throttle', default=1, type=int, choices=range(1, 7),
                         help='Chromium CPU slowdown factor during a benchmark, after boot')
-    parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads test')
+    parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads or sprites test')
     args = parser.parse_args()
-    if args.bilinear and args.benchmark != 'quads':
-        parser.error('--bilinear requires --benchmark quads')
+    if args.bilinear and args.benchmark not in ('quads', 'sprites'):
+        parser.error('--bilinear requires --benchmark quads or sprites')
     if args.cpu_throttle != 1 and not args.benchmark:
         parser.error('--cpu-throttle requires --benchmark')
     if args.assist and args.benchmark != 'busy':

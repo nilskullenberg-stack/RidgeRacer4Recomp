@@ -282,6 +282,7 @@ python3 web/test-disc-only.py build/hosted --benchmark branches
 python3 web/test-disc-only.py build/hosted --benchmark poll
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4 --bilinear
+python3 web/test-disc-only.py build/hosted --benchmark sprites --scale 4 --bilinear
 ```
 
 The busy test keeps the 24-bit display active and writes to RAM in a loop
@@ -315,7 +316,10 @@ two distinct targets without stores and requires full instruction retirement.
 The poll test repeatedly checks a stable word and requires
 idle skipping to activate. The quads test submits
 textured draw packets between bounded memory loops and checks the result
-in the browser. Use `--scale 1` through `--scale 4` to isolate internal
+in the browser. The sprites test draws a striped direct-color rectangle
+and checks the band sequence in the displayed image. Both tests support
+`--bilinear` to lock texture filtering on throughout the run.
+Use `--scale 1` through `--scale 4` to isolate internal
 resolution from other preset options. Each test reports six samples
 after warm-up as JSON. Compare median `work_ms` at the same interpreted
 instruction count. `speed` is a fraction of real time. These synthetic workloads
@@ -479,9 +483,10 @@ game continues running during the comparison.
 The two HD presets appear under **Advanced → More presets** when the loaded player supports texture LOD.
 Pixel sharp, Crisp, High detail and Cinema are under **Advanced → More presets**.
 
-For smoother textures, try **High detail** first. Web 3.6.4 filters four
-pixels together on eligible triangles and sprites. High detail keeps the
-internal scale at 2×. For sharper edges on distant textures, use an HD
+For smoother textures, try **High detail** first. It keeps the internal
+scale at 2×. The player filters four pixels together on eligible triangles
+and sprites. Web 3.7.4 also reuses decoded texels along each filtered
+sprite row. For sharper edges on distant textures, use an HD
 preset instead. Bilinear filtering pauses HD texture generation.
 
 The Graphics panel and expanded meter show the source frame and canvas

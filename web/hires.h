@@ -190,23 +190,9 @@ static inline WebInt4 web_limit_uv(WebInt4 pos, int axis) {
     return (WebInt4)wasm_i32x4_min(hi, wasm_i32x4_max(lo, (v128_t)pos));
 }
 
-// Keep sampling and shading inside their span loops. This lets Wasm reuse
-// loop-invariant state and avoids calls for each group of four pixels.
-static inline __attribute__((always_inline)) WebInt4 web_bilinear4(WebFloat4 fu, WebFloat4 fv,
-                                    uint16_t page, uint16_t cx, uint16_t cy) {
-    WebFloat4 iu = (WebFloat4)wasm_f32x4_floor((v128_t)fu);
-    WebFloat4 iv = (WebFloat4)wasm_f32x4_floor((v128_t)fv);
-    WebInt4 u = web_trunc(iu), v = web_trunc(iv);
-    WebInt4 x0 = web_limit_uv(u, 0), y0 = web_limit_uv(v, 1);
-    WebInt4 a = web_texels(x0, y0, page, cx, cy);
-    if (!wasm_v128_any_true((v128_t)a)) return a;
-    WebInt4 fx = web_trunc((fu-iu)*256.0f) - 128;
-    WebInt4 fy = web_trunc((fv-iv)*256.0f) - 128;
-    WebInt4 x1 = web_limit_uv(u + ((fx < 0) | 1), 0);
-    WebInt4 y1 = web_limit_uv(v + ((fy < 0) | 1), 1);
-    WebInt4 b = web_texels(x1, y0, page, cx, cy);
-    WebInt4 c = web_texels(x0, y1, page, cx, cy);
-    WebInt4 d = web_texels(x1, y1, page, cx, cy);
+// Common palette-resolved blend for arbitrary UVs and aligned sprites.
+static inline __attribute__((always_inline)) WebInt4 web_filter4(
+        WebInt4 a, WebInt4 b, WebInt4 c, WebInt4 d, WebInt4 fx, WebInt4 fy) {
     if (!wasm_v128_any_true((v128_t)((a^b) | (a^c) | (a^d)))) return a;
     fx = (WebInt4)wasm_i32x4_abs((v128_t)fx);
     fy = (WebInt4)wasm_i32x4_abs((v128_t)fy);
@@ -235,6 +221,26 @@ static inline __attribute__((always_inline)) WebInt4 web_bilinear4(WebFloat4 fu,
         blue = web_trunc((WebFloat4)wasm_f32x4_convert_i32x4((v128_t)blue) / denom);
     }
     return (r | (g << 5) | (blue << 10) | stp) & (a != 0);
+}
+
+// Keep sampling and shading inside their span loops. This lets Wasm reuse
+// loop-invariant state and avoids calls for each group of four pixels.
+static inline __attribute__((always_inline)) WebInt4 web_bilinear4(WebFloat4 fu, WebFloat4 fv,
+                                    uint16_t page, uint16_t cx, uint16_t cy) {
+    WebFloat4 iu = (WebFloat4)wasm_f32x4_floor((v128_t)fu);
+    WebFloat4 iv = (WebFloat4)wasm_f32x4_floor((v128_t)fv);
+    WebInt4 u = web_trunc(iu), v = web_trunc(iv);
+    WebInt4 x0 = web_limit_uv(u, 0), y0 = web_limit_uv(v, 1);
+    WebInt4 a = web_texels(x0, y0, page, cx, cy);
+    if (!wasm_v128_any_true((v128_t)a)) return a;
+    WebInt4 fx = web_trunc((fu-iu)*256.0f) - 128;
+    WebInt4 fy = web_trunc((fv-iv)*256.0f) - 128;
+    WebInt4 x1 = web_limit_uv(u + ((fx < 0) | 1), 0);
+    WebInt4 y1 = web_limit_uv(v + ((fy < 0) | 1), 1);
+    WebInt4 b = web_texels(x1, y0, page, cx, cy);
+    WebInt4 c = web_texels(x0, y1, page, cx, cy);
+    WebInt4 d = web_texels(x1, y1, page, cx, cy);
+    return web_filter4(a, b, c, d, fx, fy);
 }
 
 static inline WebInt4 web_blend_channel(WebInt4 bg, WebInt4 fg, int subtract) {
@@ -296,12 +302,83 @@ static inline __attribute__((always_inline)) void web_shade4(uint16_t *dst, WebI
     web_store4(dst, (WebInt4)wasm_v128_bitselect((v128_t)old, (v128_t)pixel, (v128_t)keep));
 }
 
+// A filtered sprite reuses the same pair of source rows for its entire
+// scanline. Decode the two rows together, including neighbor texels, and
+// pack each vertical pair into one word. The row is local to this draw
+// so a palette update cannot go stale. web_span_safe rules out aliasing.
+static inline int web_sprite_row(uint16_t *line, int x, int end, int left,
+                                 int u, int scale, float v, float shift,
+                                 uint16_t page, uint16_t cx, uint16_t cy, int neutral) {
+    const int iv = (int)floorf(v);
+    const int dy = (int)((v - (float)iv) * 256.0f) - 128;
+    WebInt4 y0 = web_limit_uv((WebInt4){0} + iv, 1);
+    WebInt4 y1 = web_limit_uv((WebInt4){0} + (iv + (dy < 0 ? -1 : 1)), 1);
+    while (x+4 <= end) {
+        // Bound scratch space to one texture width plus two neighbors,
+        // rounded up to a whole SIMD group. Each chunk starts aligned.
+        uint32_t pairs[260];
+        int stop = min_i(end, x+256*scale);
+        int start = u + (x-left)/scale;
+        // At 4x the last shuffle also loads an unused fourth lane.
+        int columns = (stop-x + scale-1) / scale + (scale == 4 ? 3 : 2);
+        for (int i = 0; i < columns; i+=4) {
+            WebInt4 col = web_limit_uv((WebInt4){-1,0,1,2} + (start+i), 0);
+            WebInt4 top = web_texels(col, y0, page, cx, cy);
+            WebInt4 bottom = web_texels(col, y1, page, cx, cy);
+            wasm_v128_store(pairs+i, wasm_v128_or((v128_t)top, wasm_i32x4_shl((v128_t)bottom, 16)));
+        }
+        int step = 4 / scale;
+        for (int i = 0; x+4 <= stop; x+=4, i+=step) {
+            WebInt4 ac, bd, fx;
+            if (scale == 3) {
+                // Match scalar rounding. Even the middle subpixel can have
+                // a weight of either -4 or -5 depending on its position.
+                WebFloat4 pos = (WebFloat4){0,1,2,3} + (float)(x-left);
+                WebFloat4 fu = (float)u + pos/3.0f + shift;
+                WebFloat4 iu = (WebFloat4)wasm_f32x4_floor((v128_t)fu);
+                WebInt4 center = web_trunc(iu) - start + 1;
+                fx = web_trunc((fu-iu)*256.0f) - 128;
+                WebInt4 side = center + ((fx < 0) | 1);
+                ac = (WebInt4){pairs[center[0]],pairs[center[1]],pairs[center[2]],pairs[center[3]]};
+                bd = (WebInt4){pairs[side[0]],pairs[side[1]],pairs[side[2]],pairs[side[3]]};
+            } else {
+                // At power-of-two scales the horizontal phases repeat every
+                // four lanes. Include the -1/64 center shift in each weight.
+                v128_t p = wasm_v128_load(pairs+i);
+                if (scale == 4) {
+                    ac = (WebInt4)wasm_i32x4_shuffle(p,p,1,1,1,1);
+                    bd = (WebInt4)wasm_i32x4_shuffle(p,p,0,0,2,2);
+                    fx = (WebInt4){-100,-36,28,92};
+                } else if (scale == 2) {
+                    ac = (WebInt4)wasm_i32x4_shuffle(p,p,1,1,2,2);
+                    bd = (WebInt4)wasm_i32x4_shuffle(p,p,0,2,1,3);
+                    fx = (WebInt4){-68,60,-68,60};
+                } else {
+                    ac = (WebInt4)wasm_v128_load(pairs+i+1);
+                    bd = (WebInt4)p;
+                    fx = (WebInt4){-4,-4,-4,-4};
+                }
+            }
+            if (!wasm_v128_any_true((v128_t)(ac & 65535))) continue;
+            WebInt4 tex = web_filter4(ac & 65535, bd & 65535, (ac >> 16) & 65535,
+                                      (bd >> 16) & 65535, fx, (WebInt4){0} + dy);
+            web_shade4(line+x, tex, (WebFloat4){0}, neutral,
+                       g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b);
+        }
+    }
+    return x;
+}
+
 // Keep the multiply before the divide for scaled and reversed rectangles.
 // The scalar loop handles tails and reads that may overlap destination VRAM.
 static inline int web_filtered_row(uint16_t *line, int x, int end, int left,
                                    int u, int du, int extent, float fv, float shift,
                                    uint16_t page, uint16_t cx, uint16_t cy) {
     const int neutral = g_raw_texture || (g_mod_r == 16 && g_mod_g == 16 && g_mod_b == 16);
+    if (du == 1 && end-x >= 8 && (unsigned)u < 256 && (unsigned)(end-left) <= 4096 &&
+        extent >= 1 && extent <= 4 && (x-left) % extent == 0 &&
+        shift == 0.5f / (float)extent - 1.0f / 64.0f)
+        return web_sprite_row(line, x, end, left, u, extent, fv+shift, shift, page, cx, cy, neutral);
     for (; x+4 <= end; x+=4) {
         WebFloat4 col = (WebFloat4){0, 1, 2, 3} + (float)(x-left);
         WebFloat4 fu = (float)u + ((float)du * col) / (float)extent;

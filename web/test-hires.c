@@ -205,6 +205,19 @@ int main(void) {
         sw_set_mask_bits(0,0);
         sw_set_perspective_triangle(0,1,1,1);
     }
+    // Exercise the 1x path separately. Use changing colors and positions
+    // so copies and scanout have live inputs on each iteration.
     sw_renderer_set_scale(1);
+    sw_renderer_init(pixels);
+    clock_t start_native = 0;
+    for (int i = -12; i < 300; ++i) {
+        if (!i) start_native = clock();
+        sw_fill_rect(900,490,320,240,(uint16_t)(i+100));
+        sw_copy_rect(16,450,32,462,320,240);
+        sw_render_display(output,320*4,900+(i&15),490,320,240);
+    }
+    fprintf(stderr, "1x fill/copy/scanout %.3f ms/frame\n",
+            1000.0*(clock()-start_native)/(300*CLOCKS_PER_SEC));
+    printf("1x native %08x %08x\n",digest(output,320*240*4),digest(pixels,sizeof pixels));
     return 0;
 }
