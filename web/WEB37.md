@@ -356,3 +356,129 @@ silence and falling decoder throughput. The WebAssembly interpreter tests
 also check 6,720 branch pairs and 81,920 timing cases against stepped
 execution. These tests do not measure the retail movie, race speed,
 audio sync or sustained performance on Apple silicon.
+
+## Web 3.7.6
+
+A downloaded update now changes the offline button in each launcher tab.
+Save progress, close all player tabs and reopen the player. The old version
+remains active while it has open tabs. Keep your browser storage intact.
+
+The disc player handles aligned reads and writes in the PlayStation's
+1 KiB scratchpad directly. It can also execute a branch and a following
+store, variable shift, SUBU or NOR together. The store path checks the
+address and write handler before committing the branch. A store after
+JAL still goes through the ordinary decoder because it can change the
+callee. Device accesses, watched code and imminent device deadlines
+keep their existing handling. Full-word accesses have their own path so
+the compiler can remove the narrower load and store checks.
+
+An earlier candidate handled more instructions but slowed down ordinary
+RAM loops. Its median work was 14.62 ms per tick across 30 reports
+in the filtered 2× worker test. The baseline took 13.41 ms. We tested
+different ways to compile the memory operations with alternating synthetic
+WebAssembly loops, then rebuilt the player for the browser tests below.
+
+This release preserves guest timing, Movie Assist, graphics defaults
+and audio buffering. The gain depends on the instructions a scene uses.
+The meter counts presentations including reused frames. **Speed** shows
+how quickly emulated time advances. Adaptive skipping can raise Speed
+while lowering displayed FPS.
+
+### Reproduce the comparison
+
+Use the 3.7.6 test script with each staged disc-only build. Set STAGE
+to the directory containing the build's index.html. The script generates
+its own small test program and checks the displayed pixels, instruction
+budget and requested scale.
+
+```sh
+python3 web/test-disc-only.py "$STAGE" --benchmark scratch --worker --windows 75
+python3 web/test-disc-only.py "$STAGE" --benchmark memory --worker
+python3 web/test-disc-only.py "$STAGE" --benchmark quads --scale 2 --bilinear --worker --windows 30
+for run in 1 2; do
+  for test in store stream calls; do
+    python3 web/test-disc-only.py "$STAGE" --benchmark "$test" --worker
+  done
+  python3 web/test-disc-only.py "$STAGE" --benchmark quads --scale 4 --bilinear
+  python3 web/test-disc-only.py "$STAGE" --benchmark quads --scale 4 --bilinear --worker
+done
+```
+
+Headless Chromium discarded two warmup reports per run. Each table row
+uses medians over the indicated number of one-second reports per build.
+Twelve reports combine two six-report runs. Work measures elapsed time
+per emulated tick and can include host scheduling delays. No measured
+window used idle skips or Movie Assist. The stream test sends synthetic
+data to the video decoder with a static display. The quads test draws
+filtered textured polygons between RAM loops.
+
+| Workload | Reports | Work 3.7.5 (ms) | Work 3.7.6 (ms) | FPS 3.7.5 | FPS 3.7.6 | Instructions/tick |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scratchpad, worker 1× | 75 | 25.83 | 11.16 | 35.50 | 59.93 | 564,480 |
+| Branch store, worker 1× | 12 | 16.27 | 7.47 | 52.19 | 59.93 | 256,664 |
+| RAM, worker 1× | 6 | 7.54 | 6.14 | 59.96 | 59.94 | 326,804 |
+| Stream, worker 1× | 12 | 7.84 | 8.19 | 59.94 | 59.94 | 282,309 |
+| Calls, worker 1× | 12 | 23.27 | 19.97 | 37.62 | 44.99 | 564,480 |
+| Quads, main thread 4× | 12 | 12.29 | 11.22 | 47.74 | 54.93 | 284,970 |
+| Quads, worker 2× | 30 | 13.41 | 12.98 | 59.42 | 59.78 | 284,970 |
+| Quads, worker 4× | 12 | 12.86 | 11.92 | 43.82 | 48.88 | 284,970 |
+
+### Sustained scratchpad test
+
+The scratchpad loop repeatedly reads and writes a small working set.
+It deliberately stresses the faster path. Each build ran once for 75
+reports. Both executed the same median number of guest instructions
+per tick. Neither skipped a presentation.
+
+| Scratchpad, 75 reports | 3.7.5 | 3.7.6 |
+| --- | ---: | ---: |
+| Median speed in first 15 reports | 54.70% | 100.00% |
+| Median speed in last 15 reports | 60.65% | 100.01% |
+| Reports at or above 95% speed | 0 | 69 |
+| Reports with missing audio | 29 | 6 |
+| Total missing audio | 1,782.13 ms | 197.37 ms |
+| Total dropped audio | 0.00 ms | 0.00 ms |
+
+The longer loop cut median work per tick by 57%. The longest run below
+95% speed fell from all 75 reports to three consecutive reports. Missing
+audio fell by 89% but still appeared in six reports. The CPU and the
+browser can still fall behind the audio clock.
+
+### What to expect in other scenes
+
+In the filtered 2× worker test, median speed was near 100% on both
+versions. Nine of 30 reports on 3.7.6 were below 95% speed, compared
+with seven on 3.7.5. Missing audio rose from 64 to 96 ms in total. A
+similar median can hide a different pattern of stalls. No presentations
+were skipped in either 2× run.
+
+Timings varied between runs on the same build. For example, the two
+3.7.5 branch store runs had median work of 33.48 and 14.15 ms. An
+initial calibration run had the wrong instruction estimate and was
+excluded. Both builds were tested with the corrected store budget of
+256,664 instructions per tick. The comparison uses earlier 3.7.5
+measurements on the same host. Browser tests ran one at a time.
+
+At 4× in worker mode, the median speed rose from 74.7% to 81.5%.
+Skipped presentations fell from 16 to zero and total missing audio
+fell from 107 to 20 ms across 12 reports. This is still below full speed.
+For a MacBook, start with 2× in Balanced or Retina and check **Speed**
+in the busiest section of a race before trying 4×.
+
+The stream test sustained 59.94 FPS on both builds but used an extra
+0.35 ms of work per tick in 3.7.6. Total missing audio rose from zero
+to 17 ms across 12 reports. A movie that behaves differently on
+your hardware may still run slowly.
+
+The tests use original synthetic programs. They do not measure the
+retail intro, split-screen play or races on an M2, M3 or M4 MacBook.
+Audio counters measure buffer events. They cannot verify pitch or sync.
+For a comparison on your Mac, load the same saved scene and run the
+stress test in the foreground with the same player mode and resolution.
+
+The WebAssembly checks include 8,192 scratchpad loads, 3,456 branch
+stores, 9,520 arithmetic and logical branch pairs per cache mode and
+81,920 Movie Assist timing cases per cache mode. The offline test stages
+a second version in a temporary directory. It checks the update notice
+in two tabs, launches the new version offline after both close and
+verifies that a local storage marker survives.

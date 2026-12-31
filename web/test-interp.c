@@ -53,6 +53,8 @@ void web_plain_store(uint32_t addr, uint32_t value, unsigned width) {
     memcpy(g_psx_ram + (addr & 0x1fffffu), &value, width);
 }
 
+static uint8_t scratch[1024];
+uint8_t *memory_get_scratchpad_ptr(void) { return scratch; }
 static uint8_t ram[2 << 20];
 uint8_t *g_psx_ram = ram;
 uint8_t *memory_get_ram_ptr(void) { return ram; }
@@ -178,14 +180,15 @@ static void check_pairs(void) {
                                  0x1443ffff, 0x1840ffff, 0x1c40ffff};
     const uint32_t slots[] = {0, 0x24420001, 0x03e07821, 0x0000f825, 0x03e21026,
                               0x33e2ffff, 0x34431234, 0x3862fc01, 0x00431024,
-                              0x00031fc0, 0x001f1102, 0x00031fc3};
+                              0x00031fc0, 0x001f1102, 0x00031fc3, 0x00431804,
+                              0x00621006, 0x00431007, 0x00431827, 0x00431823};
     uint8_t *code = ram + (pc & 0x1fffff);
     uint8_t *callee = ram + (target & 0x1fffff);
     memcpy(callee, &jr, 4);
     g_psx_icache_active = 0;
     psx_next_service_cycle = 200;
     g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
-    for (unsigned i = 0; i < 6720; ++i) {
+    for (unsigned i = 0; i < 9520; ++i) {
         unsigned which = i % 7;
         uint32_t branch = branches[which], slot = slots[(i / 7) % (sizeof slots / sizeof *slots)];
         memcpy(code + 4, &slot, 4);
@@ -234,12 +237,17 @@ static void check_pairs(void) {
     assert(transferred && cpu.pc == target + 4 && cpu.gpr[2] == 2 && cpu.gpr[31] == pc + 12);
     // Before a partial execution, invalid target, store slot, overlay,
     // cache miss or deadline, hand the entire pair to the main decoder.
+    // Make the store eligible in isolation so only JAL prevents fusion.
+    cpu.write_word = psx_write_word;
+    cpu.gpr[10] = 0x8007d800;
+    cpu.gpr[9] = 0xacedface;
     CPUState before = cpu;
     uint64_t cycles = psx_cycle_count;
     transferred = 0;
     assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred)); // slot is another JAL
     uint32_t store = 0xad490008;
     memcpy(code + 4, &store, 4);
+    assert(web_store_width(&cpu, pc + 4, 0x2b, cpu.gpr[10] + 8) == 4);
     assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred));
     memset(code + 4, 0, 4);
     overlay = 1;
@@ -256,7 +264,7 @@ static void check_pairs(void) {
     psx_next_service_cycle = cycles + 2;
     assert(!web_run_block(&cpu, pc, jal, 0, 1, &transferred));
     assert(!transferred && cycles == psx_cycle_count && !memcmp(&before, &cpu, sizeof cpu));
-    puts("6,720 fused branch and call pairs, segment tags and fallbacks passed.");
+    puts("9,520 fused branch and call pairs, segment tags and fallbacks passed.");
 }
 
 // Compare every retired prefix to the old single-step Movie Assist cadence.
@@ -377,6 +385,147 @@ static void check_collision(void) {
     web_cache_mode = 0;
     assert(web_lookup(b) == one && !one->valid);
     web_profile_cpu = 0;
+}
+
+static void check_scratch(void) {
+    const uint32_t pc = 0x8007d800;
+    const unsigned ops[] = {0x20, 0x21, 0x23, 0x24, 0x25};
+    const uint32_t aliases[] = {0x1f800000, 0x9f800000, 0xbf800000};
+    g_psx_icache_active = 0;
+    for (unsigned i = 0; i < 8192; i++) {
+        unsigned op = ops[i % 5], rt = (i >> 3) & 31;
+        unsigned mask = op == 0x23 ? 3 : (op & 1);
+        unsigned pos = (i & 4 ? 1023 : random_word() & 1023) & ~mask;
+        uint32_t value = random_word();
+        memcpy(scratch + pos, &value, mask + 1);
+        CPUState cpu = {0};
+        cpu.gpr[2] = aliases[i % 3] + pos;
+        cpu.ld_which_t = i % 33;
+        cpu.ld_absorb = i % 6;
+        cpu.read_absorb_which = (i >> 2) % 32;
+        for (int j = 0; j < 33; ++j) cpu.read_absorb[j] = random_word() >> 30;
+        CPUState ref = cpu;
+        uint32_t batch = i % 7;
+        psx_cycle_count = 100;
+        psx_next_service_cycle = 132;
+        g_psx_cyc_batch = batch;
+        g_psx_cyc_batch_limit = batch ? 32 : 0;
+        assert(web_run_linear(&cpu, pc, op << 26 | 2 << 21 | rt << 16, 0, 1));
+        unsigned pending = g_psx_cyc_batch, limit = g_psx_cyc_batch_limit;
+        g_psx_cyc_batch = batch;
+        g_psx_cyc_batch_limit = batch ? 32 : 0;
+        // Reference sequence from psx_cyc_load_timing and psx_cyc_readmem.
+        psx_cyc_base(&ref);
+        psx_cyc_deps(&ref, 1 << 2);
+        if (ref.ld_which_t == rt) ref.ld_which_t = 0;
+        psx_cyc_lds(&ref);
+        ref.read_absorb[ref.read_absorb_which] = 0;
+        ref.read_absorb_which = ref.ld_absorb = 0;
+        ref.ld_which_t = rt;
+        if (op == 0x20) value = (uint32_t)(int8_t)value;
+        if (op == 0x21) value = (uint32_t)(int16_t)value;
+        if (op == 0x24) value &= 255;
+        if (op == 0x25) value &= 65535;
+        if (rt) ref.gpr[rt] = value;
+        assert(!memcmp(&cpu, &ref, sizeof cpu) && psx_cycle_count == 100);
+        assert(pending == g_psx_cyc_batch && limit == g_psx_cyc_batch_limit);
+    }
+    CPUState cpu = {0};
+    g_psx_cyc_batch = 4;
+    g_psx_cyc_batch_limit = 32;
+    const uint32_t reject[] = {0x1f800400, 0x1f801000, 0x1f8003fe, 0xdf800000,
+                               0x1f800000, 0x1f800000, 0x1f800000};
+    for (unsigned i = 0; i < 7; i++) {
+        cpu.gpr[2] = reject[i];
+        CPUState before = cpu;
+        watch = i == 4;
+        psx_next_service_cycle = i == 5 ? 105 : 132;
+        g_psx_cyc_batch_limit = i == 6 ? 5 : 32;
+        assert(!web_run_linear(&cpu, pc, 0x8c430000, 0, 1));
+        assert(!memcmp(&cpu, &before, sizeof cpu) && g_psx_cyc_batch == 4);
+    }
+    puts("8,192 scratchpad loads and fallback gates passed.");
+}
+
+static void check_store_slots(void) {
+    const uint32_t pc = 0x8007dfc0, branch = 0x1443ffff;
+    const unsigned widths[] = {1, 2, 4};
+    const uint32_t slots[] = {0xa1490008, 0xa5490008, 0xad490008};
+    for (unsigned i = 0; i < 3456; ++i) {
+        unsigned width = widths[i % 3], wait = (i / 3) % 9, batch = i % 5;
+        uint32_t slot = slots[i % 3], value = random_word();
+        memcpy(ram + (pc & 0x1fffff) + 4, &slot, 4);
+        memset(ram + 0x7d808, 0xff, 4);
+        CPUState cpu = {0};
+        cpu.write_byte = psx_write_byte;
+        cpu.write_half = psx_write_half;
+        cpu.write_word = psx_write_word;
+        cpu.gpr[10] = 0x8007d800;
+        cpu.gpr[9] = value;
+        cpu.gpr[2] = i & 1;
+        cpu.ld_which_t = i % 33;
+        cpu.ld_absorb = i % 6;
+        cpu.read_absorb_which = i % 32;
+        for (int j = 0; j < 33; ++j) cpu.read_absorb[j] = random_word() >> 30;
+        CPUState ref = cpu;
+        int transfer = 0;
+        psx_cycle_count = 100;
+        psx_next_service_cycle = 102 + batch + wait + ((i / 27) & 1);
+        g_psx_cyc_batch = batch;
+        g_psx_cyc_batch_limit = 64;
+        unsigned n = web_run_movie(&cpu, pc, branch, 0, 1, &transfer, wait);
+        uint32_t stored;
+        memcpy(&stored, ram + 0x7d808, 4);
+        if (!((i / 27) & 1)) {
+            assert(!n && !transfer && stored == UINT32_MAX && !memcmp(&cpu, &ref, sizeof cpu));
+            assert(psx_cycle_count == 100 && g_psx_cyc_batch == batch);
+            continue;
+        }
+        uint32_t expected = UINT32_MAX;
+        memcpy(&expected, &value, width);
+        assert(n == 1 && transfer && stored == expected && g_debug_last_store_pc == pc + 4);
+        uint64_t end = psx_cycle_count;
+        uint32_t pending = g_psx_cyc_batch;
+        psx_cycle_count = 100;
+        g_psx_cyc_batch = batch;
+        g_psx_cyc_batch_limit = 64;
+        interp_cyc_step(&ref, psx_cyc_dep_res_mask(branch));
+        psx_cycle_count += wait;
+        interp_cyc_step(&ref, psx_cyc_dep_res_mask(slot));
+        ref.pc = ref.gpr[2] ? pc : pc + 8;
+        assert(psx_cycle_count == end && g_psx_cyc_batch == pending);
+        assert(!memcmp(&cpu, &ref, sizeof cpu));
+    }
+    // Rejecting a slot must also leave the branch, cycle credits and the
+    // preceding RAM load untouched. Exercise the same gates with a wait.
+    for (unsigned i = 0; i < 5; ++i) {
+        uint32_t slot = i == 0 ? slots[1] : slots[2];
+        memcpy(ram + (pc & 0x1fffff) + 4, &slot, 4);
+        memset(ram + 0x7d808, 0xff, 4);
+        CPUState cpu = {0};
+        cpu.write_half = psx_write_half;
+        if (i != 1) cpu.write_word = psx_write_word;
+        cpu.gpr[10] = i == 2 ? 0x1f801000 : 0x8007d800;
+        cpu.gpr[2] = 1;
+        cpu.read_absorb[2] = 2;
+        cpu.ld_which_t = 9;
+        CPUState before = cpu;
+        bias = i == 0;
+        g_ds_recording = i == 3;
+        psx_in_device_service = i == 4;
+        psx_cycle_count = 100;
+        psx_next_service_cycle = 200;
+        g_psx_cyc_batch = 4;
+        g_psx_cyc_batch_limit = 64;
+        g_debug_last_store_pc = 0;
+        int transfer = 0;
+        assert(!web_run_movie(&cpu, pc, branch, 0, 1, &transfer, 3));
+        assert(!transfer && !g_debug_last_store_pc && !memcmp(&cpu, &before, sizeof cpu));
+        assert(psx_cycle_count == 100 && g_psx_cyc_batch == 4 && g_psx_cyc_batch_limit == 64);
+        assert(fetch_word(0x7d808) == UINT32_MAX);
+        bias = g_ds_recording = psx_in_device_service = 0;
+    }
+    puts("3,456 store slots, movie waits, fallback and deadline checks passed.");
 }
 
 int main(void) {
@@ -562,5 +711,7 @@ int main(void) {
     check_pairs();
     check_narrow();
     check_movie();
+    check_scratch();
+    check_store_slots();
     puts("86,016 integer operations, batch timing and fallback gates passed.");
 }

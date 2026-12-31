@@ -103,9 +103,14 @@ def write_test_disc(folder, workload=None):
         code.extend([0x3c0a8010, 0x240b0055, 0x240c0100, 0xad4b0000,
                      0x8d4d0000, 0x258cffff, 0x01ac5826, 0x1580fffb,
                      0x256b0001, 0x1000fff8, 0])
-    elif workload == 'memory':
+    elif workload == 'store':
+        # Accumulate through RAM and publish each result in the delay slot.
+        code.extend([0x3c0a8010, 0x240b0055, 0xad4b0000, 0x240c0400,
+                     0x8d4d0000, 0x258cffff, 0x01ac5826, 0x1580fffc,
+                     0xad4b0000, 0x1000fff9, 0])
+    elif workload in ('memory', 'scratch'):
         # Fixed loop of SW, LW, ADDIU, ADDU, SLL, XOR, ANDI and OR.
-        code.extend([0x3c0a8010, 0x240b0055, 0x240c0064])
+        code.extend([0x3c0a1f80 if workload == 'scratch' else 0x3c0a8010, 0x240b0055, 0x240c0064])
         start = len(code)
         for offset in range(0, 32, 4):
             code.extend([0xad4b0000 + offset, 0x8d4d0000 + offset, 0x258c0001, 0x01ab7021,
@@ -192,7 +197,7 @@ def write_test_disc(folder, workload=None):
     (folder / 'demo.cue').write_text('FILE "demo.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
 
 
-def check(root, folder, workload=None, scale=1, assist=False, throttle=1, bilinear=False, worker=False):
+def check(root, folder, workload=None, scale=1, assist=False, throttle=1, bilinear=False, worker=False, windows=6):
     requests = []
     origin = 'https://player.test/'
     assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'apex.webp'}
@@ -283,7 +288,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
             # Discard two reporting intervals after the screenshot and boot.
             page.evaluate('samples.length = 0')
             # Distinguish renderer CPU usage from wall time lost to other
-            # processes. Use the same six reporting intervals as the meter.
+            # processes. Use the same reporting intervals as the meter.
             session = page.context.new_cdp_session(page)
             session.send('Performance.enable')
 
@@ -300,12 +305,13 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
             warmup = 8 if throttle > 1 else 2
             page.wait_for_function(f'samples.length >= {warmup}', polling=50)
             start_cpu, start_time = counters()
-            page.wait_for_function(f'samples.length >= {warmup + 6}', polling=50)
+            page.wait_for_function(f'samples.length >= {warmup + windows}', polling=50,
+                                   timeout=60000 + 1500 * windows)
             end_cpu, end_time = counters()
             if throttle > 1:
                 session.send('Emulation.setCPUThrottlingRate', {'rate': 1})
             session.detach()
-            samples = page.evaluate('n => samples.slice(n,n+6)', warmup)
+            samples = page.evaluate('([n, count]) => samples.slice(n,n+count)', [warmup, windows])
             if bilinear:
                 assert page.evaluate('!filterLost && !!(Module.videoFlags & 2)'), 'Filtering disabled during benchmark'
             names = ['fps', 'speed', 'queue_ms', 'underrun_ms', 'dropped_ms', 'gap_ms',
@@ -336,7 +342,11 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                 assert all(row[14] == 0 and abs(row[10] - 282500) < 2825
                            for row in restored), restored
             else:
-                expected = {'memory': 326804, 'calls': 564480, 'compare': 564480, 'branches': 564480, 'quads': 284970, 'sprites': 282700, 'busy': 282500, 'stream': 282500}[workload]
+                expected = {
+                    'memory': 326804, 'scratch': 564480, 'store': 256664,
+                    'calls': 564480, 'compare': 564480, 'branches': 564480,
+                    'quads': 284970, 'sprites': 282700, 'busy': 282500, 'stream': 282500
+                }[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
                 # Changing registers or writes must prevent skipping work.
@@ -398,14 +408,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'quads', 'sprites', 'poll', 'movie', 'busy', 'stream'],
-                        help='Report six steady-state samples after boot, using the configured entry PC')
+    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'scratch', 'store', 'quads', 'sprites', 'poll', 'movie', 'busy', 'stream'],
+                        help='Report steady-state samples after boot, using the configured entry PC')
+    parser.add_argument('--windows', type=int, default=6,
+                        help='Number of one-second benchmark reports to collect (6 to 600)')
     parser.add_argument('--worker', action='store_true', help='Use the streaming CPU worker for a benchmark')
     parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on busy or stream benchmarks')
     parser.add_argument('--cpu-throttle', default=1, type=int, choices=range(1, 7),
                         help='Chromium CPU slowdown factor during a benchmark, after boot')
     parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads or sprites test')
     args = parser.parse_args()
+    if not 6 <= args.windows <= 600 or (args.windows != 6 and not args.benchmark):
+        parser.error('--windows requires a benchmark and a value from 6 to 600')
     if args.worker and (not args.benchmark or args.cpu_throttle != 1):
         parser.error('--worker needs a benchmark without main-thread throttling')
     if args.bilinear and args.benchmark not in ('quads', 'sprites'):
@@ -418,6 +432,7 @@ if __name__ == '__main__':
         parser.error('--scale requires --benchmark')
     with TemporaryDirectory() as tmp:
         write_test_disc(Path(tmp), args.benchmark)
-        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist, args.cpu_throttle, args.bilinear, args.worker)
+        check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist, args.cpu_throttle,
+              args.bilinear, args.worker, args.windows)
         if not args.benchmark:
             print('Disc-only player booted the test program locally.')

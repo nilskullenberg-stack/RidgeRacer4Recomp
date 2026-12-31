@@ -81,10 +81,24 @@ button = """<button id="offline" hidden>Save player offline</button>
   const button = document.getElementById('offline');
   button.hidden = false;
   const status = document.getElementById('offlineStatus');
+  const scope = new URL('./', location.href).href;
+  const observed = new WeakSet();
+  function showUpdate(registration) {
+    if (!registration.waiting || !registration.active) return false;
+    button.disabled = true;
+    button.textContent = 'Update saved · close all player tabs';
+    return true;
+  }
   function showState(registration) {
-    if (!status || !registration) return;
+    // The previous version lives below the main player's scope. Ignore
+    // the parent registration there until this path has its own worker.
+    if (!registration || registration.scope !== scope || observed.has(registration)) return;
+    observed.add(registration);
     const update = () => {
-      status.textContent = registration.waiting && registration.active
+      // An automatic update can finish long after the user clicked Save,
+      // or in a different tab. Keep the launcher and guide in sync.
+      const ready = showUpdate(registration);
+      if (status) status.textContent = ready
         ? 'Update ready. Close all player tabs to activate it.'
         : registration.installing ? 'Preparing offline files…'
         : registration.active ? 'Offline player installed on this browser.' : '';
@@ -102,7 +116,12 @@ button = """<button id="offline" hidden>Save player offline</button>
     button.disabled = true;
     button.textContent = 'Saving player…';
     try {
-      const registration = await navigator.serviceWorker.register('./offline.js', {updateViaCache:'none'});
+      let registration = await navigator.serviceWorker.getRegistration();
+      if (registration?.scope !== scope) {
+        registration = await navigator.serviceWorker.register('./offline.js', {updateViaCache:'none'});
+      } else if (!registration.installing && !registration.waiting) {
+        await registration.update();
+      }
       showState(registration);
       const worker = registration.installing;
       if (worker) await new Promise((resolve, reject) => {
@@ -113,8 +132,7 @@ button = """<button id="offline" hidden>Save player offline</button>
         worker.addEventListener('statechange', check);
         check();
       });
-      button.textContent = registration.waiting && registration.active
-        ? 'Update saved · close all player tabs' : 'Player saved · keep your disc files';
+      if (!showUpdate(registration)) button.textContent = 'Player saved · keep your disc files';
     } catch {
       button.textContent = 'Offline unavailable · retry';
       button.disabled = false;
