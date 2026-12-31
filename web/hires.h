@@ -389,9 +389,99 @@ static inline int web_filtered_row(uint16_t *line, int x, int end, int left,
     return x;
 }
 
+// A mirror draw cannot modify its own source. Resolve the clamped UV box
+// once when the primitive covers enough pixels to amortize the palette
+// lookups. Scratch storage is shared only within this synchronous draw.
+// The next primitive rereads both VRAM and the CLUT, even on the same page.
+enum { WEB_UNCACHED = -2, WEB_RESOLVED = -1 };
+static uint16_t web_resolved[256 * 256];
+
+static uint8_t web_solid_row[256];
+static int web_resolve_tile(const RTarget *t, int page, int cx, int cy,
+                            double twice_area, int rectangle) {
+    if (!g_texture_filter || t->buf != g_hr || t->s < 2 ||
+        g_tw_mask_x || g_tw_mask_y) return WEB_UNCACHED;
+    const int l = g_uv_lim[0], top = g_uv_lim[1], r = g_uv_lim[2], bot = g_uv_lim[3];
+    if (l < 0 || top < 0 || r > 255 || bot > 255 || l > r || top > bot) return WEB_UNCACHED;
+    int need = (r-l+1)*(bot-top+1);
+    if (twice_area < 512 || twice_area < 3*need) return WEB_UNCACHED;
+    uint16_t first = texel_fetch(l, top, page, cx, cy);
+    if (!rectangle && (page & 256)) {
+        // Direct color needs no palette. Stop at the first difference.
+        for (int v = top; v <= bot; ++v)
+            for (int u = l; u <= r; ++u)
+                if (texel_fetch(u, v, page, cx, cy) != first) return WEB_UNCACHED;
+        return first;
+    }
+    unsigned different = 0;
+    for (int v = top; v <= bot; ++v) {
+        uint16_t row = texel_fetch(l, v, page, cx, cy);
+        unsigned changed = 0;
+        for (int u = l; u <= r; ++u) {
+            uint16_t color = texel_fetch(u, v, page, cx, cy);
+            web_resolved[(v<<8) | u] = color;
+            changed |= color ^ row;
+        }
+        if (rectangle) web_solid_row[v] = !changed;
+        different |= changed | (row ^ first);
+    }
+    return different ? WEB_RESOLVED : first;
+}
+
+static inline int web_prepare_tile(const RTarget *t, int page, int cx, int cy,
+        int x0, int y0, int x1, int y1, int x2, int y2) {
+    if (!g_texture_filter || t->buf != g_hr) return WEB_UNCACHED;
+    double area = fabs((double)(x1-x0)*(y2-y0) - (double)(x2-x0)*(y1-y0));
+    return web_resolve_tile(t, page, cx, cy, area, 0);
+}
+
+// Keep the reference order of floor, wrap and clamp, including the
+// opposite neighbor when a coordinate crosses an edge at 0 or 255.
+static inline WebInt4 web_resolved4(WebFloat4 fu, WebFloat4 fv) {
+    WebFloat4 iu = (WebFloat4)wasm_f32x4_floor((v128_t)fu);
+    WebFloat4 iv = (WebFloat4)wasm_f32x4_floor((v128_t)fv);
+    WebInt4 u = web_trunc(iu), v = web_trunc(iv);
+    WebInt4 x0 = web_limit_uv(u, 0), y0 = web_limit_uv(v, 1) << 8;
+    WebInt4 a = web_gather(web_resolved, x0 | y0);
+    if (!wasm_v128_any_true((v128_t)a)) return a;
+    WebInt4 fx = web_trunc((fu-iu)*256.0f) - 128;
+    WebInt4 fy = web_trunc((fv-iv)*256.0f) - 128;
+    WebInt4 x1 = web_limit_uv(u + ((fx < 0) | 1), 0);
+    WebInt4 y1 = web_limit_uv(v + ((fy < 0) | 1), 1) << 8;
+    return web_filter4(a, web_gather(web_resolved, x1 | y0),
+            web_gather(web_resolved, x0 | y1), web_gather(web_resolved, x1 | y1), fx, fy);
+}
+
+// A scaled rectangle has the same vertical taps across an entire line.
+// If each source row is uniform, even across a color boundary, the
+// horizontal weights sum out. Shade one texel and keep per-pixel mask
+// and blend behavior. Otherwise use the resolved colors four at a time.
+static inline int web_tile_row(int tile, uint16_t *line, int x, int end,
+        int left, int u, int du, int extent, float fv, float shift) {
+    float v = fv + shift;
+    int iy = (int)floorf(v);
+    int step = v - (float)iy < 0.5f ? -1 : 1;
+    int top = max_i(g_uv_lim[1], min_i(iy & 255, g_uv_lim[3]));
+    int side = max_i(g_uv_lim[1], min_i((iy+step) & 255, g_uv_lim[3]));
+    if (tile >= 0 || (web_solid_row[top] && web_solid_row[side])) {
+        if (tile < 0) tile = web_resolved4((WebFloat4){0}, (WebFloat4){0}+v)[0];
+        web_sprite_block(line+x, 0, end-x, 1, (uint16_t)tile);
+        return end;
+    }
+    const int neutral = g_raw_texture || (g_mod_r == 16 && g_mod_g == 16 && g_mod_b == 16);
+    for (; x+4 <= end; x+=4) {
+        WebFloat4 col = (WebFloat4){0, 1, 2, 3} + (float)(x-left);
+        WebFloat4 fu = (float)u + ((float)du * col) / (float)extent;
+        WebInt4 tex = web_resolved4(fu + shift, (WebFloat4){0} + v);
+        web_shade4(line+x, tex, (WebFloat4){0}, neutral,
+                   g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b);
+    }
+    return x;
+}
+
 // WebAssembly has no gather instruction. Interpolate coordinates in parallel,
 // fetch each palette/direct texel, then modulate and pack four lanes together.
-static inline int web_texture_span(const uint16_t *hd, int mip, uint16_t *line, int x, int end, int xa, int span,
+static inline int web_texture_span(int tile, const uint16_t *hd, int mip, uint16_t *line, int x, int end, int xa, int span,
                                    float ua, float va, float ub, float vb,
                                    uint16_t page, uint16_t cx, uint16_t cy, int raw,
                                    float ra, float ga, float ba, float rb, float gb, float bb,
@@ -399,6 +489,19 @@ static inline int web_texture_span(const uint16_t *hd, int mip, uint16_t *line, 
                                    float uqa, float uqb, float vqa, float vqb, float shift) {
     const int neutral = raw || (ra == 16 && ga == 16 && ba == 16 &&
                                 rb == 16 && gb == 16 && bb == 16);
+    if (tile >= 0) {
+        // All four taps are identical, including transparency and STP.
+        if (!tile) return end;
+        if (neutral && !g_mask_check_bit && !(g_semi_trans_enabled && (tile & 0x8000))) {
+            uint16_t pixel = (tile & 0x7fff) | (g_mask_set_bit ? 0x8000 : 0);
+            for (; x < end; ++x) line[x] = pixel;
+            return x;
+        }
+        for (; x+4 <= end; x+=4)
+            web_shade4(line+x, (WebInt4)wasm_i32x4_splat(tile), web_span_fraction(x-xa, span),
+                       neutral, ra, ga, ba, rb, gb, bb);
+        return x;
+    }
     for (; x+4 <= end; x += 4) {
         WebFloat4 t = web_span_fraction(x-xa, span);
         WebFloat4 fu = ua + (ub-ua)*t, fv = va + (vb-va)*t;
@@ -410,7 +513,9 @@ static inline int web_texture_span(const uint16_t *hd, int mip, uint16_t *line, 
             fv = (WebFloat4)wasm_v128_bitselect((v128_t)((vqa+(vqb-vqa)*t)/q), (v128_t)fv, valid);
         }
         WebInt4 tex;
-        if (shift != 0) {
+        if (tile == WEB_RESOLVED) {
+            tex = web_resolved4(fu+shift, fv+shift);
+        } else if (shift != 0) {
             tex = web_bilinear4(fu+shift, fv+shift, page, cx, cy);
         } else if (hd) {
             WebInt4 offsets = mip ? ((web_trunc(fv) & 255) << 8) | (web_trunc(fu) & 255)

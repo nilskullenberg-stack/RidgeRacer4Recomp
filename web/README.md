@@ -293,6 +293,8 @@ python3 web/test-disc-only.py build/hosted --benchmark busy --assist --cpu-throt
 python3 web/test-disc-only.py build/hosted --benchmark memory
 python3 web/test-disc-only.py build/hosted --benchmark scratch --worker --windows 75
 python3 web/test-disc-only.py build/hosted --benchmark store --worker
+python3 web/test-disc-only.py build/hosted --benchmark load --worker
+python3 web/test-disc-only.py build/hosted --benchmark bands --worker --bilinear --scale 2
 python3 web/test-disc-only.py build/hosted --benchmark calls
 python3 web/test-disc-only.py build/hosted --benchmark compare
 python3 web/test-disc-only.py build/hosted --benchmark branches
@@ -348,9 +350,11 @@ two distinct targets without stores and requires full instruction retirement.
 The poll test repeatedly checks a stable word and requires
 idle skipping to activate. The quads test submits
 textured draw packets between bounded memory loops and checks the result
-in the browser. The sprites test draws a striped direct-color rectangle
-and checks the band sequence in the displayed image. Both tests support
-`--bilinear` to lock texture filtering on throughout the run.
+in the browser. The bands and sprites tests check stripe order in the
+displayed image, using an indexed polygon and a direct-color rectangle
+respectively. All three support `--bilinear` to request filtering. From
+3.7.7 the tests also check the renderer's actual filter after boot.
+The load test reads a changing RAM word in the delay slot of a branch.
 Use `--scale 1` through `--scale 4` to isolate internal
 resolution from other preset options. Each test reports six samples
 after warm-up as JSON. Compare median `work_ms` at the same interpreted
@@ -522,7 +526,9 @@ sprite row. For sharper edges on distant textures, use an HD
 preset instead. Bilinear filtering pauses HD texture generation.
 
 The Graphics panel and expanded meter show the source frame and canvas
-dimensions. A 320×240 scene at 4× produces a 1280×960 frame. Once the
+dimensions. Starting with Web 3.7.7, the **Renderer** line also shows the
+active internal scale and texture filter during gameplay. A GPU reset
+preserves the chosen filter. A 320×240 scene at 4× produces a 1280×960 frame. Once the
 display mode settles, the canvas matches that frame, saving an extra
 stretch to 2560×1920. A 640×480 scene can still use all 2560×1920 pixels
 at 4×. CSS fits the canvas to the screen at 4:3. Retina fit smooths
