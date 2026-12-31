@@ -386,6 +386,11 @@ while lowering displayed FPS.
 
 ### Reproduce the comparison
 
+[All 342 one-second measurements](benchmarks/v3.7.6.csv) include the
+test name, worker flag, internal scale, run and report index. Speed is a
+ratio, so 1.0 means 100%. The quads tests use bilinear filtering. The
+other tests use the default filter.
+
 Use the 3.7.6 test script with each staged disc-only build. Set STAGE
 to the directory containing the build's index.html. The script generates
 its own small test program and checks the displayed pixels, instruction
