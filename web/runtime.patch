@@ -1762,7 +1762,7 @@
 +#endif
          g_dirty_safe_resume_pc = committed_pc;
          g_cosim_dirty_pump_site = site;
-@@ -1380,4 +1389,58 @@
+@@ -1380,4 +1389,66 @@
  static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                              uint32_t *next_pc_out);
 +
@@ -1773,19 +1773,27 @@
 +static inline uint32_t web_dep_mask(uint32_t pc, uint32_t insn);
 +static inline __attribute__((always_inline)) int web_step(
 +        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t *next_pc_out,
-+        uint32_t stop, unsigned budget, unsigned *extra) {
++        uint32_t stop, unsigned budget, unsigned *extra, int local) {
 +    // Optional movie wait states. Use the normal device scheduler, even
 +    // when a deadline falls inside the additional cycles.
 +    if (web_movie_stall && !g_ls_replay_active && !g_precise_mode)
 +        psx_advance_cycles(web_movie_stall);
 +    int transferred = 0;
-+    const unsigned count = web_movie_stall
-+        ? web_run_movie(cpu, pc, insn, stop, budget, extra ? &transferred : NULL, web_movie_stall)
-+        : web_run_block(cpu, pc, insn, stop, budget, extra ? &transferred : NULL);
++    unsigned count;
++#if !defined(PSX_HAS_GAME_DISPATCH) && !defined(PSX_HAS_RECOMP_NET)
++    if (local && extra && !web_movie_stall && budget > 1)
++        count = web_run_chain(cpu, pc, insn, stop, budget, &transferred, next_pc_out);
++    else
++#endif
++    {
++        count = web_movie_stall
++            ? web_run_movie(cpu, pc, insn, stop, budget, extra ? &transferred : NULL, web_movie_stall)
++            : web_run_block(cpu, pc, insn, stop, budget, extra ? &transferred : NULL);
++        if (count) *next_pc_out = pc + 4 * count;
++    }
 +    if (count) {
 +        if (extra) *extra = count - 1;
 +        if (transferred) ++g_dirty_ram_insns_run;  // retired delay slot
-+        *next_pc_out = pc + 4 * count;
 +        return transferred;
 +    }
 +    // Route only aligned guest RAM through the same timed load and
@@ -1817,18 +1825,18 @@
 +    return exec_one_fetched(cpu, pc, insn, next_pc_out);
 +}
 +#else
-+#define web_step(cpu, pc, insn, next, stop, budget, extra) exec_one_fetched(cpu, pc, insn, next)
++#define web_step(cpu, pc, insn, next, stop, budget, extra, local) exec_one_fetched(cpu, pc, insn, next)
 +#endif
  static int exec_one(CPUState *cpu, uint32_t pc, uint32_t *next_pc_out) {
      return exec_one_fetched(cpu, pc, fetch_word(pc & 0x1FFFFFFFu), next_pc_out);
-@@ -1405,5 +1468,5 @@
+@@ -1405,5 +1476,5 @@
      }
      uint32_t dummy_next = 0;
 -    (void)exec_one_fetched(cpu, pc, insn, &dummy_next);
-+    (void)web_step(cpu, pc, insn, &dummy_next, 0, 1, NULL);
++    (void)web_step(cpu, pc, insn, &dummy_next, 0, 1, NULL, 0);
      g_dirty_ram_insns_run++;
      /* CYCLE MODEL: the delay-slot instruction is a real retired R3000A instruction
-@@ -1496,4 +1559,18 @@
+@@ -1496,4 +1567,18 @@
  }
 
 +/* Hot overlay loops repeatedly decode the same register dependencies.
@@ -1847,14 +1855,14 @@
 +
  static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
                                    uint32_t *next_pc_out) {
-@@ -1523,5 +1600,5 @@
+@@ -1523,5 +1608,5 @@
       * old flat per-instruction psx_advance_cycles(psx_instr_base_cycles). */
      if (!(opc >= 0x20u && opc <= 0x26u))
 -        interp_cyc_step(cpu, psx_cyc_dep_res_mask(insn));
 +        interp_cyc_step(cpu, web_dep_mask(pc, insn));
  #endif
 
-@@ -2879,5 +2956,9 @@
+@@ -2879,5 +2964,9 @@
 
      /* Per-PC entry counter (visible via dirty_ram_stats). */
 +#ifdef PSX_NO_DEBUG_TOOLS
@@ -1864,7 +1872,7 @@
 +#endif
      if (pc_entry) pc_entry->hits++;
      {
-@@ -3005,5 +3086,17 @@
+@@ -3005,5 +3094,17 @@
  #endif
          cosim_exec_one_begin();
 +#if defined(R4_DISC_ONLY) && defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !STARVATION_RING_ENABLED
@@ -1873,7 +1881,7 @@
 +        if (current_page_dirty && !(pc & 3u))
 +            budget = MAX_INSNS_PER_DISPATCH - i;
 +#endif
-+        int transferred = web_step(cpu, pc, insn, &next_pc, stop_addr, budget, &extra);
++        int transferred = web_step(cpu, pc, insn, &next_pc, stop_addr, budget, &extra, allow_local_dirty_flow);
 +        i += extra;
 +        insns_executed += extra;
 +        g_dirty_ram_insns_run += extra;

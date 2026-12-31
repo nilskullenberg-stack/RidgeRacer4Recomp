@@ -479,6 +479,24 @@ static inline int web_tile_row(int tile, uint16_t *line, int x, int end,
     return x;
 }
 
+// Keep the common affine, nearest-neighbor loop small. Dispatch once per
+// span so texture filtering, HD lookups and perspective division cannot
+// increase register pressure on this path. The native target still needs
+// the caller's alias check and the scalar tail.
+static __attribute__((noinline)) int web_affine_span(
+        uint16_t *line, int x, int end, int xa, int span,
+        float ua, float va, float ub, float vb, uint16_t page, uint16_t cx, uint16_t cy,
+        int neutral, float ra, float ga, float ba, float rb, float gb, float bb) {
+    for (; x+4 <= end; x+=4) {
+        WebFloat4 t = web_span_fraction(x-xa, span);
+        WebInt4 u = web_trunc(ua + (ub-ua)*t) & 255;
+        WebInt4 v = web_trunc(va + (vb-va)*t) & 255;
+        WebInt4 tex = web_texels(u, v, page, cx, cy);
+        web_shade4(line+x, tex, t, neutral, ra, ga, ba, rb, gb, bb);
+    }
+    return x;
+}
+
 // WebAssembly has no gather instruction. Interpolate coordinates in parallel,
 // fetch each palette/direct texel, then modulate and pack four lanes together.
 static inline int web_texture_span(int tile, const uint16_t *hd, int mip, uint16_t *line, int x, int end, int xa, int span,
@@ -489,6 +507,9 @@ static inline int web_texture_span(int tile, const uint16_t *hd, int mip, uint16
                                    float uqa, float uqb, float vqa, float vqb, float shift) {
     const int neutral = raw || (ra == 16 && ga == 16 && ba == 16 &&
                                 rb == 16 && gb == 16 && bb == 16);
+    if (tile == WEB_UNCACHED && !shift && !hd && !perspective)
+        return web_affine_span(line, x, end, xa, span, ua, va, ub, vb, page, cx, cy,
+                               neutral, ra, ga, ba, rb, gb, bb);
     if (tile >= 0) {
         // All four taps are identical, including transparency and STP.
         if (!tile) return end;

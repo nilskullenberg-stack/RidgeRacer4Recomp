@@ -137,14 +137,14 @@ def write_test_disc(folder, workload=None):
         code.extend([0x240c0400, 0xad4b0000, 0x8d4d0000, 0x258cffff,
                      0x01ac5826, 0x1580fffb, 0x256b0001])
         code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0])
-    elif workload in ('quads', 'bands'):
+    elif workload in ('quads', 'bands', 'triangles'):
         # Make an opaque red texture at (640,0) in VRAM and draw textured
-        # quads at (40,36)..(72,60). Leave the green center visible.
+        # primitives from (40,36). Leave the green center visible.
         for value in (0xe3000000, 0xe403bd3f, 0xe5000000, 0x020000ff, 640, 0x00200020):
             gpu(value, 0x1810)
         code.extend([0x3c0a8010, 0x240b0055])
         clut, page = 0, 0x10a
-        if workload == 'bands':
+        if workload in ('bands', 'triangles'):
             # 4-bit texture at x=640. Alternate index 0 and index 1
             # in horizontal stripes. The palette sits at (512,300).
             clut, page = (300 << 6) | 32, 10
@@ -156,8 +156,16 @@ def write_test_disc(folder, workload=None):
                 for value in (0x02204088, (row << 16) | 640, 0x00030010):
                     gpu(value, 0x1810)
         start = len(code)
-        for value in (0x2c808080, 0x00240028, clut << 16, 0x00240048, (page << 16) | 31,
-                      0x003c0028, 0x001700, 0x003c0048, 0x00171f):
+        if workload == 'triangles':
+            # A genuine textured triangle avoids the GPU's rectangle
+            # shortcut. Use nine words, just like the quad workload.
+            packet = (0x34808080, 0x00240028, clut << 16,
+                      0x808080, 0x00240068, (page << 16) | 31,
+                      0x808080, 0x00540028, 0x001700)
+        else:
+            packet = (0x2c808080, 0x00240028, clut << 16, 0x00240048, (page << 16) | 31,
+                      0x003c0028, 0x001700, 0x003c0048, 0x00171f)
+        for value in packet:
             gpu(value, 0x1810)
         # Mix in a bounded load/store loop between draw packets.
         code.extend([0x240c0100, 0xad4b0000, 0x8d4d0000, 0x258cffff,
@@ -282,7 +290,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
         else:
             raise AssertionError('Test program did not produce the expected display')
         if workload:
-            if workload in ('quads', 'bands', 'sprites'):
+            if workload in ('quads', 'bands', 'sprites', 'triangles'):
                 rect = page.locator('#canvas').bounding_box()
                 image = Image.open(io.BytesIO(png)).convert('RGB')
                 x = round(rect['x'] + rect['width'] * 56 / 320)
@@ -293,16 +301,23 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                 else:
                     # Active scanout can be 232 lines with padding in a
                     # 240-line canvas. Check the stripe sequence across the
-                    # sprite, ignoring blended pixels along each edge.
+                    # shape, ignoring blended pixels along each edge.
                     bands = []
-                    for y in range(32, 68):
+                    for y in range(32, 76 if workload == 'triangles' else 68):
                         point = (x, round(rect['y'] + rect['height'] * y / 240))
                         r, g, b = image.getpixel(point)
                         if g < 25 and max(r, b) > 220 and min(r, b) < 25:
                             color = 'R' if r > b else 'B'
                             if not bands or bands[-1] != color:
                                 bands.append(color)
-                    assert 'BRBRBRB' in ''.join(bands), bands
+                    expected_order = 'BRBRB' if workload == 'triangles' else 'BRBRBRB'
+                    assert expected_order in ''.join(bands), bands
+                    if workload == 'triangles':
+                        # Inside the bounding box but beyond the diagonal.
+                        point = (round(rect['x'] + rect['width'] * 96 / 320),
+                                 round(rect['y'] + rect['height'] * 76 / 240))
+                        r, g, b = image.getpixel(point)
+                        assert g > 220 and max(r, b) < 25, (point, r, g, b)
             # Older players reset the filter at GP1(00h) and only reported
             # the requested setting. Force an actual settings transition
             # after boot on those builds. A new player must pass without it.
@@ -399,7 +414,8 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                 expected = {
                     'memory': 326804, 'scratch': 564480, 'store': 256664, 'load': 282240,
                     'calls': 564480, 'compare': 564480, 'branches': 564480,
-                    'bands': 284970, 'quads': 284970, 'sprites': 282700, 'busy': 282500, 'stream': 282500
+                    'triangles': 284970, 'bands': 284970, 'quads': 284970,
+                    'sprites': 282700, 'busy': 282500, 'stream': 282500
                 }[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
@@ -462,7 +478,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'scratch', 'store', 'load', 'quads', 'bands', 'sprites', 'poll', 'movie', 'busy', 'stream'],
+    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'scratch', 'store', 'load', 'quads', 'bands', 'triangles', 'sprites', 'poll', 'movie', 'busy', 'stream'],
                         help='Report steady-state samples after boot, using the configured entry PC')
     parser.add_argument('--windows', type=int, default=6,
                         help='Number of one-second benchmark reports to collect (6 to 600)')
@@ -470,14 +486,14 @@ if __name__ == '__main__':
     parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on busy or stream benchmarks')
     parser.add_argument('--cpu-throttle', default=1, type=int, choices=range(1, 7),
                         help='Chromium CPU slowdown factor during a benchmark, after boot')
-    parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads, bands or sprites test')
+    parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads, bands, triangles or sprites test')
     args = parser.parse_args()
     if not 6 <= args.windows <= 600 or (args.windows != 6 and not args.benchmark):
         parser.error('--windows requires a benchmark and a value from 6 to 600')
     if args.worker and (not args.benchmark or args.cpu_throttle != 1):
         parser.error('--worker needs a benchmark without main-thread throttling')
-    if args.bilinear and args.benchmark not in ('quads', 'bands', 'sprites'):
-        parser.error('--bilinear requires --benchmark quads, bands or sprites')
+    if args.bilinear and args.benchmark not in ('quads', 'bands', 'sprites', 'triangles'):
+        parser.error('--bilinear requires --benchmark quads, bands, triangles or sprites')
     if args.cpu_throttle != 1 and not args.benchmark:
         parser.error('--cpu-throttle requires --benchmark')
     if args.assist and args.benchmark not in ('busy', 'stream'):
