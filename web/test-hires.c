@@ -184,13 +184,31 @@ static int check_expansion(void) {
 }
 #endif
 
+static void setup_scene(void) {
+    for (unsigned i = 0; i < 1024*512; ++i)
+        input[i] = i%9 ? (uint16_t)((i*33504491u)>>8) : 0;
+    sw_renderer_init(pixels);
+}
+
+#ifdef TEST_PAIRED_SPANS
+#include <emscripten.h>
+EMSCRIPTEN_KEEPALIVE void prep(int s, int filtered) {
+    setup_scene();
+    sw_renderer_set_scale(s);
+    sw_vram_transfer_in(0, 0, 1024, 512, input);
+    sw_set_texture_filter(filtered);
+}
+
+EMSCRIPTEN_KEEPALIVE unsigned scene(int s, int n) {
+    for (int i = 0; i < n; ++i) frame(s, i);
+    return digest(output, 320*240*s*s*4);
+}
+#else
 int main(void) {
 #ifdef TEST_WEB_DETAIL
     if (!check_expansion()) return 1;
 #endif
-    for (unsigned i = 0; i < 1024*512; ++i)
-        input[i] = i%9 ? (uint16_t)((i*33504491u)>>8) : 0;
-    sw_renderer_init(pixels);
+    setup_scene();
     for (int s = 1; s <= 4; ++s) compare(s);
     // Disabling rewind tracking also permits native SIMD on disjoint spans.
     // Repeat the same self-sampling, clipping and palette overlap tests.
@@ -282,3 +300,4 @@ int main(void) {
     printf("1x native %08x %08x\n",digest(output,320*240*4),digest(pixels,sizeof pixels));
     return 0;
 }
+#endif

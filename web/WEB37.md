@@ -1,4 +1,6 @@
-# Web 3.7.0
+# Web 3.7
+
+[Latest measurements and changes for Web 3.7.8](#web-378)
 
 The [public player](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
 takes the matching US BIN and CUE. No index files or installation are needed.
@@ -646,3 +648,121 @@ also passed boot, worker, SDL fallback, save-state and offline checks.
 An upgrade test loaded 3.7.6 in two tabs, installed 3.7.7, closed both
 tabs, then started the worker offline and verified the cached runtime
 files and a persistent storage marker.
+
+## Web 3.7.8
+
+The disc player can follow up to 16 short code blocks across calls,
+returns and conditional branches without going back through the full
+dispatcher each time. It still checks interrupts at each transfer and
+fetches live code after the delay slot. Device deadlines, pending
+interrupts, overlay candidates and maintenance checks return control to
+the regular path. Movie Assist retains its separate timing path while
+it adds wait cycles.
+
+For nearest-neighbor triangles without perspective correction or HD
+textures, the renderer selects a simpler four-pixel loop once per
+scanline. Other modes keep their existing sampling rules. The player
+keeps your graphics settings, audio targets and save format.
+
+### Browser measurements
+
+These are synthetic programs running in the published disc-only build
+and its predecessor on Linux Chromium 156. Both used a dedicated worker,
+the same resolution per workload and two warm-up reports. Each CPU test
+ran first on 3.7.7 and then on 3.7.8, followed by another run in reverse
+order. Calls had 6 and 30 one-second reports per version. The other CPU
+tests had 6 in each direction. The triangle test had one 12-report run
+per version, old first. Work and presentation FPS are medians over all
+reports. Missing audio is the sum of reported underruns in milliseconds.
+
+| Workload | Work ms 3.7.7 → 3.7.8 | FPS 3.7.7 → 3.7.8 | Missing audio ms 3.7.7 → 3.7.8 |
+| --- | ---: | ---: | ---: |
+| Calls 1× | 20.07 → 18.52 | 44.46 → 47.89 | 116.10 → 75.46 |
+| Branches 1× | 22.89 → 20.46 | 39.54 → 43.29 | 37.73 → 17.41 |
+| Branch with load 1× | 9.50 → 8.98 | 59.97 → 59.93 | 0 → 0 |
+| Video stream 1× | 7.84 → 8.01 | 59.95 → 59.94 | 0 → 0 |
+| Striped triangles 3× | 61.94 → 61.31 | 14.13 → 14.39 | 4,107.03 → 3,918.37 |
+
+Calls and branches retired a median 564,480 instructions per tick on
+both versions. Both still exceeded the 16.7 ms budget. Calls took 7.7%
+less work per tick overall. The initial six reports showed a 13% drop
+and the longer reverse pass showed 5%. Branches took 10.6% less work
+overall. The stream test issued synthetic video decoder commands between
+RAM loops. Median CPU work rose slightly in both passes, with playback
+near 59.94 Hz and no missing audio. The retail opening movie can have
+very different CPU and disc activity.
+
+[Per-second results](benchmarks/v3.7.8.csv) ·
+[How to reproduce the browser tests](README.md#comparing-disc-only-builds)
+
+### Renderer comparisons
+
+Two independent runs of
+`bash web/compare-hires.sh build/web v3.7.7 --renderer` measured median
+milliseconds per frame in WebAssembly under Node 24. The mixed scene
+includes textured triangles, sprites and scanout.
+
+| Mixed scene | Pass 1, old → new | Pass 2, old → new |
+| --- | ---: | ---: |
+| 2× nearest | 4.10 → 4.15 | 4.15 → 4.08 |
+| 3× nearest | 7.52 → 6.90 | 7.73 → 7.08 |
+| 4× nearest | 13.88 → 11.42 | 11.73 → 12.40 |
+| 2× bilinear | 11.42 → 10.56 | 10.65 → 10.75 |
+| 3× bilinear | 20.65 → 19.67 | 20.10 → 20.08 |
+| 4× bilinear | 32.23 → 27.23 | 27.77 → 28.48 |
+
+The 3× nearest scene took about 8% less time in each of those runs.
+The 4× measurements changed direction between runs. The striped
+triangle browser test also showed large swings. Both builds spent over
+60 ms per tick on that workload and missed several seconds of audio.
+The small difference in those medians is inconclusive.
+
+The new `--paired` check alternates the old and new renderer in one Node
+process, comparing the last image of each batch. Each row below shows
+three trials in process CPU milliseconds per frame. The last column is
+the median percentage change within the 15 pairs of trial 3. This helps
+distinguish changes within a pair from shifts in the two medians.
+
+| Mixed scene | Trial 1 | Trial 2 | Trial 3 | Paired change in trial 3 |
+| --- | ---: | ---: | ---: | ---: |
+| 2× nearest | 5.13 → 5.18 | 6.83 → 9.82 | 5.43 → 5.10 | −4.2% |
+| 3× nearest | 8.33 → 8.41 | 9.28 → 8.59 | 8.67 → 8.74 | −4.4% |
+| 4× nearest | 13.98 → 13.38 | 14.13 → 13.88 | 15.35 → 14.95 | +1.1% |
+| 2× bilinear | 15.21 → 15.01 | 14.80 → 14.00 | 14.91 → 14.86 | −0.2% |
+| 3× bilinear | 25.79 → 25.45 | 25.56 → 29.24 | 24.99 → 23.99 | −2.3% |
+| 4× bilinear | 33.91 → 35.01 | 34.95 → 35.56 | 32.91 → 33.13 | +0.2% |
+
+At 2× nearest in trial 2, the median time rose 44% even though the
+new renderer won nine of 15 pairs. Trial 3 did not reproduce that
+slowdown. At 4× bilinear the new median was slightly slower in all
+three paired trials. All images matched. These tests provide little
+evidence of a consistent graphics speedup across presets.
+
+### Verification
+
+The two interpreter cache modes each passed 7,200 cases covering timing,
+interrupt checks, return and exit conditions. Another 1,280 cases per
+mode compared the exact CPU state, pending charges and next instruction
+across pages with the previous block-at-a-time execution. Additional
+tests replaced live code from a delay slot and checked overlay handoff.
+Both modes passed 81,920 Movie Assist timing cases each.
+
+The renderer matched the pinned output and VRAM at 1× through 4×.
+Checks covered 262,144 filtered samples, 5,632 sprite rows, texture
+detail, palette changes and cutouts. A separate main-thread stream test
+with Chromium's 4× CPU throttling activated Movie Assist and verified
+that switching it off restored the normal instruction count. Median
+presentation rate under that artificial load was only 30.27 FPS with
+assistance active.
+
+The staged player passed worker and main-thread boot, SDL fallback,
+audio, controllers, save states, settings and offline checks. The
+upgrade test opened two tabs of 3.7.7, installed 3.7.8, closed both
+tabs and relaunched offline. It checked a persistent storage marker
+and verified the cached JavaScript, WebAssembly and data against
+the new build.
+
+The browser and renderer measurements cannot predict game speed on
+an M2–M4 MacBook. Start with Balanced at 2×, then try **Graphics →
+Optimize My Mac** from the same saved race. Save progress before
+comparing builds and keep your browser's site data intact.

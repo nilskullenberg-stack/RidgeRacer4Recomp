@@ -564,3 +564,40 @@ static __attribute__((noinline)) unsigned web_run_movie(
         unsigned budget, int *transfer, unsigned wait) {
     return web_run_timed(cpu, pc, insn, stop, budget, transfer, wait);
 }
+
+#if !defined(PSX_HAS_GAME_DISPATCH) && !defined(PSX_HAS_RECOMP_NET)
+// Stay outside the suspendable dispatch loop across short local branches.
+// Stop before any edge needing the full interrupt pump. A continuation
+// fetches the live target word again, including after delay-slot stores.
+// As in web_step, budget counts branch instructions but not their slots.
+static __attribute__((noinline)) unsigned web_run_chain(
+        CPUState *cpu, uint32_t pc, uint32_t insn, uint32_t stop,
+        unsigned budget, int *transfer, uint32_t *next) {
+    extern int web_try_quiet_edge(CPUState *, uint32_t);
+    extern int overlay_loader_is_candidate(uint32_t);
+    unsigned total = 0;
+    for (unsigned edges = 0; ; ++edges) {
+        int jumped = 0;
+        unsigned n = web_run_block(cpu, pc, insn, stop, budget - total, &jumped);
+        total += n;
+        if (total) *next = pc + 4*n;
+        *transfer = jumped;
+        // A zero-length block after a completed edge leaves next at the
+        // first untouched PC. The dispatcher handles its slow path there.
+        if (!jumped || total == budget || edges == 15 ||
+            g_psx_call_bail || g_rfe_escape_pending) return total;
+        uint32_t target = cpu->pc, phys = target & 0x1fffffffu;
+        if (target == stop || !target || (target & 3) || phys >= 0x200000u ||
+            !is_local_dirty_target(target) || overlay_loader_is_candidate(phys))
+            return total;
+        if (!psx_interrupts_checked_at_current_cycle(target) &&
+            !web_try_quiet_edge(cpu, target)) return total;
+        // The caller accounts for total at exit and the final slot if
+        // jumped. Only internal branch slots need a separate charge here.
+        ++g_dirty_ram_insns_run;
+        s_last_dirty_irq_pump_insns = g_dirty_ram_insns_run + total;
+        pc = target;
+        insn = fetch_word(phys);
+    }
+}
+#endif

@@ -447,6 +447,141 @@ static void check_scratch(void) {
     puts("8,192 scratchpad loads and fallback gates passed.");
 }
 
+// Use the same CPU operations as the original dispatcher, with controlled
+// interrupt probes. test-edges.c covers the real quiet-edge predicate.
+int g_psx_call_bail, g_rfe_escape_pending;
+static unsigned quiet_left, quiet_count;
+static int checked;
+int psx_interrupts_checked_at_current_cycle(uint32_t pc) { return checked; }
+int web_try_quiet_edge(CPUState *cpu, uint32_t pc) {
+    assert(cpu->pc == pc);
+    ++quiet_count;
+    if (!quiet_left) return 0;
+    --quiet_left;
+    if (g_psx_cyc_batch) {
+        assert(psx_cycle_count + g_psx_cyc_batch < psx_next_service_cycle);
+        psx_cycle_count += g_psx_cyc_batch;
+        g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+    }
+    return 1;
+}
+
+static void check_chains(void) {
+    const uint32_t pc = 0x80071000, leaf = 0x80073000;
+    const uint32_t jal = 0x0c000000u | ((leaf & 0x0fffffffu) >> 2);
+    uint32_t program[] = {jal, 0x24420001, 0x1000fffd, 0x24630001};
+    uint32_t callee[] = {0x03e00008, 0x24420002};
+    memcpy(ram + (pc & 0x1fffff), program, sizeof program);
+    memcpy(ram + (leaf & 0x1fffff), callee, sizeof callee);
+    g_psx_icache_active = 0;
+    g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+    for (unsigned room = 1; room <= 40; ++room)
+    for (unsigned budget = 1; budget <= 18; ++budget)
+    for (unsigned gate = 0; gate < 10; ++gate) {
+        CPUState cpu = {0};
+        cpu.ld_which_t = 32;
+        uint32_t stop = gate == 1 ? leaf : gate == 2 ? pc + 8 : 0;
+        g_psx_call_bail = gate == 3;
+        g_rfe_escape_pending = gate == 4;
+        checked = gate == 5;
+        quiet_count = 0;
+        quiet_left = gate >= 6 ? gate-6 : 100;
+        unsigned cap = gate == 1 || gate == 3 || gate == 4 ? 1 :
+                       gate == 2 ? 2 : gate >= 6 ? gate-5 : 16;
+        if (cap > budget) cap = budget;
+        // Each transfer and its slot cost two cycles. A deadline exactly
+        // at the second charge also forces a slow-path handoff.
+        unsigned count = (room-1)/2;
+        if (count > cap) count = cap;
+        int transfer = 0;
+        uint32_t next = 0;
+        psx_cycle_count = 100;
+        psx_next_service_cycle = 100 + room;
+        g_dirty_ram_insns_run = s_last_dirty_irq_pump_insns = 1000;
+        unsigned n = web_run_chain(&cpu, pc, jal, stop, budget, &transfer, &next);
+        assert(n == count && transfer == (count == cap));
+        assert(cpu.gpr[2] == 3*(count/3) + (count%3 == 1 ? 1 : count%3 == 2 ? 3 : 0));
+        assert(cpu.gpr[3] == count/3 && cpu.gpr[31] == (count ? pc+8 : 0));
+        assert(psx_cycle_count == 100 + count*2);
+        assert(g_dirty_ram_insns_run == 1000 + count - transfer);
+        assert(s_last_dirty_irq_pump_insns == 1000 + 2*(count-transfer));
+        if (count) {
+            assert(cpu.pc == (count%3 == 1 ? leaf : count%3 == 2 ? pc+8 : pc));
+            if (!transfer) assert(next == cpu.pc);
+        }
+        if (checked || g_psx_call_bail || g_rfe_escape_pending) assert(!quiet_count);
+    }
+    g_psx_call_bail = g_rfe_escape_pending = checked = 0;
+    // A call with a load in the delay slot crosses pages and resumes
+    // halfway through a block. Compare every exit with individual blocks.
+    const uint32_t load = 0x8d4b0000; // lw t3, 0(t2)
+    const uint32_t body[] = {0x25620001, 0x25630002, 0x03e00008, 0x256b0001};
+    memcpy(ram + (pc & 0x1fffff) + 4, &load, sizeof load);
+    memcpy(ram + (leaf & 0x1fffff), body, sizeof body);
+    for (unsigned room = 1; room <= 64; ++room)
+    for (unsigned budget = 1; budget <= 20; ++budget) {
+        CPUState cpu = {0};
+        cpu.gpr[10] = 0x80100000;
+        cpu.gpr[11] = 51;
+        cpu.ld_which_t = 32;
+        CPUState ref = cpu;
+        quiet_left = 100;
+        psx_cycle_count = 100;
+        psx_next_service_cycle = 100 + room;
+        g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+        int transfer = 0;
+        uint32_t next = 0;
+        unsigned n = web_run_chain(&cpu, pc, jal, 0, budget, &transfer, &next);
+        uint64_t end = psx_cycle_count;
+        unsigned batch = g_psx_cyc_batch, limit = g_psx_cyc_batch_limit;
+        psx_cycle_count = 100;
+        g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+        unsigned total = 0;
+        uint32_t addr = pc;
+        int jumped;
+        do {
+            jumped = 0;
+            unsigned step = web_run_block(&ref, addr, fetch_word(addr & 0x1fffff),
+                                          0, budget - total, &jumped);
+            total += step;
+            if (!jumped || total == budget) {
+                if (total && !jumped) assert(next == addr + step*4);
+                break;
+            }
+            addr = ref.pc;
+            assert(web_try_quiet_edge(&ref, addr));
+        } while (1);
+        assert(n == total && transfer == jumped && !memcmp(&cpu, &ref, sizeof cpu));
+        assert(end == psx_cycle_count && batch == g_psx_cyc_batch && limit == g_psx_cyc_batch_limit);
+    }
+    g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
+    puts("1,280 cross-page load and return prefixes matched individual blocks.");
+    // Store a replacement instruction over the next target. The new word
+    // must execute before the following unsupported instruction is handed off.
+    uint32_t target = 0x8007d808;
+    uint32_t jump = 0x08000000u | ((target & 0x0fffffffu) >> 2);
+    uint32_t code[] = {jump, 0xad4b0000, 0x24420001, 0xffffffff};
+    memcpy(ram + 0x7d800, code, sizeof code);
+    for (unsigned i = 0; i < 4; ++i) {
+        CPUState cpu = {0};
+        cpu.write_word = psx_write_word;
+        cpu.gpr[10] = target;
+        cpu.gpr[11] = 0x24420005 + i;
+        cpu.ld_which_t = 32;
+        quiet_left = 20;
+        psx_next_service_cycle = 10000;
+        overlay = i == 3;
+        int transfer = 0;
+        uint32_t next;
+        unsigned n = web_run_chain(&cpu, target-8, jump, 0, 10, &transfer, &next);
+        assert(cpu.pc == target);
+        if (overlay) assert(n == 1 && transfer && !cpu.gpr[2]);
+        else assert(n == 2 && !transfer && next == target+4 && cpu.gpr[2] == 5+i);
+    }
+    overlay = 0;
+    puts("7,200 chained branch timing and exit cases plus live target replacement passed.");
+}
+
 static void check_load_slots(void) {
     const uint32_t pc = 0x8007dfc0, target = 0x8007f000, jr = 0x03e00008;
     const uint32_t opcodes[] = {0x20, 0x21, 0x23, 0x24, 0x25};
@@ -783,12 +918,14 @@ int main(void) {
     check_runs();
     check_pairs();
     check_load_slots();
+    check_chains();
     check_narrow();
     check_movie();
     web_cache_mode = 1;
     check_runs();
     check_pairs();
     check_load_slots();
+    check_chains();
     check_narrow();
     check_movie();
     check_scratch();

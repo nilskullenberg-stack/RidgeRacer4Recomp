@@ -295,7 +295,8 @@ python3 web/test-disc-only.py build/hosted --benchmark scratch --worker --window
 python3 web/test-disc-only.py build/hosted --benchmark store --worker
 python3 web/test-disc-only.py build/hosted --benchmark load --worker
 python3 web/test-disc-only.py build/hosted --benchmark bands --worker --bilinear --scale 2
-python3 web/test-disc-only.py build/hosted --benchmark calls
+python3 web/test-disc-only.py build/hosted --benchmark triangles --worker --scale 3 --windows 12
+python3 web/test-disc-only.py build/hosted --benchmark calls --worker --windows 30
 python3 web/test-disc-only.py build/hosted --benchmark compare
 python3 web/test-disc-only.py build/hosted --benchmark branches
 python3 web/test-disc-only.py build/hosted --benchmark poll
@@ -352,11 +353,13 @@ idle skipping to activate. The quads test submits
 textured draw packets between bounded memory loops and checks the result
 in the browser. The bands and sprites tests check stripe order in the
 displayed image, using an indexed polygon and a direct-color rectangle
-respectively. All three support `--bilinear` to request filtering. From
-3.7.7 the tests also check the renderer's actual filter after boot.
+respectively. The triangles test draws a striped triangle that cannot use
+the rectangular sprite shortcut. It checks for stripes inside and the
+background color beyond the diagonal. All four drawing tests support
+`--bilinear` and check the active filter after boot when it is requested.
 The load test reads a changing RAM word in the delay slot of a branch.
 Use `--scale 1` through `--scale 4` to isolate internal
-resolution from other preset options. Each test reports six samples
+resolution from other preset options. By default each test reports six samples
 after warm-up as JSON. Compare median `work_ms` at the same interpreted
 instruction count. `speed` is a fraction of real time. These synthetic workloads
 do not measure music quality or actual race FPS.
@@ -646,8 +649,12 @@ The disc interpreter groups consecutive integer operations and ordinary
 aligned RAM accesses within a page. It still checks each instruction's
 cache tag, timing and register dependencies. It fetches the next word
 after committing a store, so changes to code take effect immediately.
-Branches, return addresses and device deadlines end a run. Standalone
-delay slots still execute one instruction. Movie Assist can group safe
+In the disc player, up to 16 blocks can run together across local branches
+when the interrupt check finishes immediately. The next instruction is
+read from the target after the delay slot, even across pages. An interrupt,
+maintenance check, return to the caller or possible overlay handoff sends
+control back to the dispatcher. Standalone delay slots still execute one
+instruction. When extra waits are active, Movie Assist can group safe
 operations, including a branch and its delay slot. Each instruction keeps
 its own wait. A failed fast path restores pending charges and leaves the
 next instruction to the regular scheduler.
@@ -740,3 +747,12 @@ window addressing, transparency, overlapping copies, wraparound and
 display conversion. A mismatch in the checksums fails the test. Timings
 cover a synthetic 320×240 scene and exclude game simulation, audio and
 the browser compositor. Compare timings on an idle machine.
+
+To isolate a change in `web/hires.h` against a revision with the same
+renderer interface, use `bash web/compare-hires.sh build/web v3.7.7 --paired`.
+This compiles the same renderer with both headers. It alternates the order
+of the two builds in Node and verifies the last image of every batch.
+It reports median process CPU time in ms per frame, the percent change
+in those medians, the median change within a pair and how often the new
+build finished faster across 15 measured pairs after four warm-up pairs.
+Use `--renderer` when comparing changes to the renderer patch as well.
