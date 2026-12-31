@@ -478,10 +478,10 @@
 +       s_drc_ready ? s_drc.playback_rate : 0.0, s_drc_ready && s_drc.has_tail, intervals, interval_count, web_reused);
 +    EM_ASM({
 +        Module['runtimeProfile'] = ({sourceQueueMs:$0, outputQueueMs:$1,
-+            sourceMissingMs:$2, outputMissingMs:$3});
++            sourceMissingMs:$2, outputMissingMs:$3, bilinear:!!$7, rendererScale:$8});
 +        if ($4) Object.assign(Module['runtimeProfile'], {rasterMs:$5, primitives:$6});
 +    }, fill - output, output, missing - outputMissing, outputMissing,
-+       web_profile_gpu, web_raster_ms / frames, (double)web_primitives / frames);
++       web_profile_gpu, web_raster_ms / frames, (double)web_primitives / frames, gr_texture_filter(), gr_scale());
 +#ifdef R4_DISC_ONLY
 +    if (web_movie) EM_ASM({
 +        Module['runtimeProfile'].movieLimited = !!$0;
@@ -954,6 +954,16 @@
 -        gp0_ring_record(hdr_only, 1);
          return;
      }
+@@ -5508,5 +5534,9 @@
+      * VRAM contents survive a GPU reset on real hardware; only power-on init
+      * clears our backing store. */
++    /* GP1 resets the software renderer, including its host-side filter.
++     * Preserve the user's setting before the next guest draw command. */
++    const int filter = gr_texture_filter();
+     gpu_reset_state(0);
++    if (filter) gr_set_texture_filter(filter);
+ }
+
 --- a/src/gpu_sw_renderer.c
 +++ b/src/gpu_sw_renderer.c
 @@ -257,4 +257,6 @@
@@ -1326,7 +1336,7 @@
 +        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2, &mip);
      /* Sort by Y, keeping UV in sync */
      if (y0 > y1) {
-@@ -922,6 +1039,8 @@
+@@ -922,6 +1039,11 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1334,23 +1344,26 @@
 +    const int first = max_i(y0, t->cy1), last = min_i(y2, t->cy2 + 1);
 +    if (first >= last) return;
 +    const WebEdges edges = web_edges(x0, y0, x1, y1, x2, y2);
++#ifdef __wasm_simd128__
++    const int tile = web_prepare_tile(t, texpage, clut_x, clut_y, x0,y0,x1,y1,x2,y2);
++#endif
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -937,5 +1056,5 @@
+@@ -937,5 +1059,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -976,4 +1095,14 @@
+@@ -976,4 +1098,14 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
 +        if (web_span_safe(t, y, sx, ex, texpage, clut_y) &&
 +            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
-+            sx = web_texture_span(hd, mip, t->buf + y*t->w, sx, ex, xa, span,
++            sx = web_texture_span(tile, hd, mip, t->buf + y*t->w, sx, ex, xa, span,
 +                                  ua, va, ub, vb, texpage, clut_x, clut_y, g_raw_texture,
 +                                  g_mod_r, g_mod_g, g_mod_b, g_mod_r, g_mod_g, g_mod_b,
 +                                  perspective, qa, qb, uqa, uqb, vqa, vqb,
@@ -1359,7 +1372,7 @@
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -994,5 +1123,6 @@
+@@ -994,5 +1126,6 @@
                  put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
              } else {
 -                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
@@ -1367,13 +1380,13 @@
 +                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
                                               texpage, clut_x, clut_y);
                  put_textured(t, x, y, texel, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
-@@ -1007,4 +1137,5 @@
+@@ -1007,4 +1140,5 @@
                                 uint16_t clut_x, uint16_t clut_y,
                                 uint16_t texpage) {
 +    WEB_MEASURE_DRAW;
      int64_t area2 = (int64_t)(x1 - x0) * (int64_t)(y2 - y0)
                    - (int64_t)(x2 - x0) * (int64_t)(y1 - y0);
-@@ -1063,4 +1194,8 @@
+@@ -1063,4 +1197,8 @@
                                              int perspective,
                                              float q0, float q1, float q2) {
 +    if (web_clipped(t,x0,y0,x1,y1,x2,y2)) return;
@@ -1382,7 +1395,7 @@
 +        x0,y0,x1,y1,x2,y2, u0,v0,u1,v1,u2,v2, &mip);
      /* Sort by Y, keeping UV and color modulation in sync */
      if (y0 > y1) {
-@@ -1089,6 +1224,8 @@
+@@ -1089,6 +1227,11 @@
      if (dy_total == 0) return;
 
 -    for (int y = y0; y < y2; y++) {
@@ -1390,23 +1403,26 @@
 +    const int first = max_i(y0, t->cy1), last = min_i(y2, t->cy2 + 1);
 +    if (first >= last) return;
 +    const WebEdges edges = web_edges(x0, y0, x1, y1, x2, y2);
++#ifdef __wasm_simd128__
++    const int tile = web_prepare_tile(t, texpage, clut_x, clut_y, x0,y0,x1,y1,x2,y2);
++#endif
 +    for (int y = first; y < last; y++) {
 
          int second_half = (y >= y1);
-@@ -1104,5 +1241,5 @@
+@@ -1104,5 +1247,5 @@
 
          int xa, xb;
 -        psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 +        web_edge_pair(edges, y0, y1, y, &xa, &xb);
 
          float ua = u0 + (float)(u2 - u0) * alpha;
-@@ -1155,4 +1292,14 @@
+@@ -1155,4 +1298,14 @@
          int ex = min_i(xb, t->cx2 + 1);
 
 +#ifdef __wasm_simd128__
 +        if (web_span_safe(t, y, sx, ex, texpage, clut_y) &&
 +            sx >= 0 && ex <= t->w && (unsigned)y < (unsigned)t->h && ex-sx >= 4) {
-+            sx = web_texture_span(hd, mip, t->buf + y*t->w, sx, ex, xa, span,
++            sx = web_texture_span(tile, hd, mip, t->buf + y*t->w, sx, ex, xa, span,
 +                                  ua, va, ub, vb, texpage, clut_x, clut_y, raw_texture,
 +                                  ra, ga, ba, rb, gb, bb,
 +                                  perspective, qa, qb, uqa, uqb, vqa, vqb,
@@ -1415,7 +1431,7 @@
 +#endif
          for (int x = sx; x < ex; x++) {
              float t_val = (float)(x - xa) / (float)span;
-@@ -1179,5 +1326,6 @@
+@@ -1179,5 +1332,6 @@
                  put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
              } else {
 -                uint16_t texel = texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
@@ -1423,13 +1439,13 @@
 +                                    : texel_fetch((int)fu & 0xFF, (int)fv & 0xFF,
                                               texpage, clut_x, clut_y);
                  put_textured(t, x, y, texel, mr, mg, mb, raw_texture);
-@@ -1195,4 +1343,5 @@
+@@ -1195,4 +1349,5 @@
                                        uint16_t clut_x, uint16_t clut_y,
                                        uint16_t texpage, int raw_texture) {
 +    WEB_MEASURE_DRAW;
      int64_t area2 = (int64_t)(x1 - x0) * (int64_t)(y2 - y0)
                    - (int64_t)(x2 - x0) * (int64_t)(y1 - y0);
-@@ -1254,11 +1403,10 @@
+@@ -1254,11 +1409,10 @@
          int ex = min_i(x + w - 1, t->cx2);
 
 -        for (int px = sx; px <= ex; px++) {
@@ -1443,7 +1459,7 @@
 +    WEB_MEASURE_DRAW;
      RTarget n = rt_native();
      raster_flat_rect(&n, x, y, w, h, color);
-@@ -1304,4 +1452,52 @@
+@@ -1304,4 +1458,52 @@
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage) {
 +    /* Native and mirror are distinct. A nearest sprite therefore has one
@@ -1496,7 +1512,7 @@
 +    }
      int s = t->s;
      for (int row = 0; row < h; row++) {
-@@ -1311,8 +1507,13 @@
+@@ -1311,8 +1513,13 @@
          float fv = (float)v + (float)row / (float)s;
 
 -        for (int col = 0; col < w; col++) {
@@ -1514,22 +1530,28 @@
 +            int col = px - x;
              uint16_t texel;
              if (g_texture_filter) {
-@@ -1333,4 +1534,5 @@
+@@ -1333,4 +1540,5 @@
                             uint16_t clut_x, uint16_t clut_y,
                             uint16_t texpage) {
 +    WEB_MEASURE_DRAW;
      if (g_texture_filter) sw_rect_uv_limits(u, v, u + w, v + h);
      RTarget n = rt_native();
-@@ -1396,4 +1598,8 @@
+@@ -1396,4 +1604,14 @@
      int du = u1 - u0;
      int dv = v1 - v0;
 +    if (t->buf == g_hr && t->s > 1 && !g_texture_filter) {
 +        web_scaled_sprite(t, x, y, w, h, u0, v0, du, dv, clut_x, clut_y, texpage);
 +        return;
 +    }
++#ifdef __wasm_simd128__
++    int visible_w = min_i(x+w,t->cx2+1) - max_i(x,t->cx1);
++    int visible_h = min_i(y+h,t->cy2+1) - max_i(y,t->cy1);
++    if (visible_w <= 0 || visible_h <= 0) return;
++    const int tile = web_resolve_tile(t, texpage, clut_x, clut_y, 2.0*visible_w*visible_h, 1);
++#endif
 
      for (int row = 0; row < h; row++) {
-@@ -1403,8 +1609,13 @@
+@@ -1403,8 +1621,16 @@
          int tv = (int)(v0 + ((int64_t)dv * row) / h) & 0xFF;
          float fv = (float)v0 + (float)dv * (float)row / (float)h;
 -        for (int col = 0; col < w; col++) {
@@ -1538,7 +1560,10 @@
 -
 +        int left = max_i(x, t->cx1), right = min_i(x+w, t->cx2+1);
 +#ifdef __wasm_simd128__
-+        if (g_texture_filter && left >= 0 && right <= t->w && right-left >= 4 &&
++        if (tile != WEB_UNCACHED && left >= 0 && right <= t->w && (unsigned)py < (unsigned)t->h)
++            left = web_tile_row(tile, t->buf + py*t->w, left, right, x, u0, du, w, fv,
++                                bilinear_center_shift_for_target(t));
++        else if (g_texture_filter && left >= 0 && right <= t->w && right-left >= 4 &&
 +            (unsigned)py < (unsigned)t->h && web_span_safe(t, py, left, right, texpage, clut_y))
 +            left = web_filtered_row(t->buf + py*t->w, left, right, x, u0, du, w, fv,
 +                                    bilinear_center_shift_for_target(t), texpage, clut_x, clut_y);
@@ -1547,31 +1572,31 @@
 +            int col = px - x;
              uint16_t texel;
              if (g_texture_filter) {
-@@ -1425,4 +1636,5 @@
+@@ -1425,4 +1651,5 @@
                                    uint16_t clut_x, uint16_t clut_y,
                                    uint16_t texpage) {
 +    WEB_MEASURE_DRAW;
      if (w <= 0 || h <= 0) return;
      if (g_texture_filter) sw_rect_uv_limits(u0, v0, u1, v1);
-@@ -1478,4 +1690,5 @@
+@@ -1478,4 +1705,5 @@
 
  void sw_draw_line(int x0, int y0, int x1, int y1, uint16_t color) {
 +    WEB_MEASURE_DRAW;
      RTarget n = rt_native();
      int dx = abs(x1 - x0);
-@@ -1500,4 +1713,5 @@
+@@ -1500,4 +1728,5 @@
  void sw_draw_shaded_line(int x0, int y0, uint16_t c0,
                           int x1, int y1, uint16_t c1) {
 +    WEB_MEASURE_DRAW;
      RTarget n = rt_native();
      int dx = abs(x1 - x0);
-@@ -1542,4 +1756,5 @@
+@@ -1542,4 +1771,5 @@
      y &= (VRAM_HEIGHT - 1);
      g_vram[y * VRAM_WIDTH + x] = pixel;
 +    web_touch(x,y);
      gpu_vram_dirty_mark_row((uint32_t)y);
 
-@@ -1569,21 +1784,6 @@
+@@ -1569,21 +1799,6 @@
      const int s = g_scale;
      if (s <= 1) return;
 -    uint16_t *row = (uint16_t *)malloc((size_t)g_hr_w * sizeof(uint16_t));
@@ -1594,7 +1619,7 @@
 +        uint16_t *row = g_hr + (size_t)y * s * g_hr_w;
          const uint16_t *src = g_vram + (size_t)y * VRAM_WIDTH;
          for (int x = 0; x < VRAM_WIDTH; x++) {
-@@ -1593,14 +1793,14 @@
+@@ -1593,14 +1808,14 @@
                  d[dx] = p;
          }
 -        for (int dy = 0; dy < s; dy++) {
@@ -1611,7 +1636,7 @@
 +    web_detail_write(x,y,w,h);
 
      /* Full-VRAM replace (savestate / boot_state): memcpy + one HR rebuild.
-@@ -1614,7 +1814,28 @@
+@@ -1614,7 +1829,28 @@
      }
 
 -    /* Contiguous non-wrapping rect, no HR: memcpy each row. */
@@ -1641,7 +1666,7 @@
 +    }
      if (!g_hr && x + w <= VRAM_WIDTH && y + h <= VRAM_HEIGHT) {
          for (int row = 0; row < h; row++) {
-@@ -1639,7 +1860,7 @@
+@@ -1639,7 +1875,7 @@
                  int bx = px * s, by = py * s;
                  for (int dy = 0; dy < s; dy++) {
 -                    uint16_t *dst = g_hr + (size_t)((by + dy) % g_hr_h) * g_hr_w;
@@ -1651,7 +1676,7 @@
 +                        dst[bx + dx] = pixel;
                  }
              }
-@@ -1693,4 +1914,23 @@
+@@ -1693,4 +1929,23 @@
  }
 
 +/* Each run ends at a wrap or the end of the requested output row.
@@ -1675,7 +1700,7 @@
 +
  int sw_render_display(uint32_t *out_pixels, int out_pitch,
                        int disp_x, int disp_y, int disp_w, int disp_h) {
-@@ -1701,9 +1941,7 @@
+@@ -1701,9 +1956,7 @@
          uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
 
 -        for (int col = 0; col < disp_w; col++) {
@@ -1688,7 +1713,7 @@
 +        if (disp_w > 0) count += disp_w;
      }
 
-@@ -1729,9 +1967,6 @@
+@@ -1729,9 +1982,6 @@
          uint32_t *dst = (uint32_t *)((uint8_t *)out_pixels + row * out_pitch);
 
 -        for (int col = 0; col < out_w; col++) {

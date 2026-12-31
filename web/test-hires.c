@@ -88,6 +88,41 @@ static void compare(int s) {
         sw_draw_textured_rect(x,y,35,17,236,249,624,490,page);
         sw_draw_textured_rect_scaled(x-9,y+17,41,23,255,0,i%13,240,624,490,page);
     }
+    // Magnified, filtered triangles with a changing palette and overlapping
+    // UV boxes. Cover uniform opaque, STP and transparent tiles as well as
+    // nonuniform pages. Check clipped tails, perspective and mask writes.
+    sw_set_texture_window(0);
+    sw_set_draw_area(3, 5, 319, 239);
+    for (int i = 0; i < 64; ++i) {
+        uint16_t palette[256];
+        const uint16_t uniform[] = {0, 0x4210, 0x8000, 0xffff};
+        for (unsigned j = 0; j < 256; ++j)
+            palette[j] = i & 4 ? (j%5 ? (uint16_t)((i+j)*1973) : 0) : uniform[i&3];
+        sw_vram_transfer_in(768, 411, 256, 1, palette);
+        int x = (i%4)*80-5, y = (i/4)*14;
+        int page = (i & 8) ? 136 : 8;
+        sw_set_mask_bits(i&1, (i>>4)&1);
+        sw_set_semi_transparency(i&16, i&3);
+        // Reverse each axis independently and allow partial SIMD groups.
+        sw_draw_textured_rect_scaled(x-2,y+1,43+i%6,17,i&1 ? 15 : 0,i&2 ? 11 : 0,
+                                     i&1 ? 0 : 15,i&2 ? 0 : 11,768,411,page);
+        sw_set_perspective_triangle(i&32, 1, .6f, .9f);
+        sw_set_color_modulation(128,128,128,0);
+        sw_draw_textured_triangle(x,y,0,0,x+79,y,15,0,x+1,y+29,0,11,768,411,page);
+        sw_set_perspective_triangle(i&32, .5f, 1, .6f);
+        sw_draw_shaded_textured_triangle(x+79,y,255,244,0x802020,x+1,y+29,240,255,0xe0b010,
+            x+79,y+29,255,255,0x6060f0,768,411,page,0);
+    }
+    sw_set_perspective_triangle(0,1,1,1);
+    sw_set_mask_bits(0,0);
+    sw_set_semi_transparency(0,0);
+    sw_fill_rect(640,0,32,32,0x8432);
+    sw_draw_textured_triangle(12,7,0,0,135,7,31,0,12,100,0,31,0,0,0x10a);
+    sw_fill_rect(640,2,32,2,0x001f);
+    sw_draw_textured_triangle(148,7,0,0,271,7,31,0,148,100,0,31,0,0,0x10a);
+    sw_draw_textured_rect_scaled(11,133,177,73,31,31,0,0,0,0,0x10a);
+    sw_draw_textured_rect_scaled(-4,97,153,36,0,0,31,31,0,0,0x10a);
+    sw_set_draw_area(3, 5, 1019, 478);
     sw_set_texture_filter(0);
     sw_set_texture_window(0);
     sw_set_mask_bits(0,0);
@@ -179,6 +214,32 @@ int main(void) {
         fprintf(stderr, "%dx filtered %.3f ms/frame\n", s,
                 1000.0*(clock()-start)/(24*CLOCKS_PER_SEC));
         printf("%dx filtered %08x\n", s, digest(output,320*240*s*s*4));
+        // A changing set of magnified 4-bit and 8-bit textures. Include
+        // both the native draw and its high-resolution mirror.
+        for (int i = -6; i < 48; ++i) {
+            if (!i) start = clock();
+            for (int j = 0; j < 48; ++j) {
+                int x = j%8*40, y = j/8*40, u = (i+6+j)%96;
+                sw_draw_textured_triangle(x,y,u,0,x+40,y,u+15,0,x,y+40,u,15,
+                                          624,490,8|((j&1)<<7));
+            }
+        }
+        fprintf(stderr, "%dx magnified palette %.3f ms/frame\n", s,
+                1000.0*(clock()-start)/(48*CLOCKS_PER_SEC));
+        printf("%dx palette %08x\n",s,digest(g_hr,(size_t)g_hr_w*g_hr_h*2));
+        // Change the starting texture column between frames. Both the
+        // reference and web paths must produce the same filtered image.
+        for (int i = -6; i < 32; ++i) {
+            if (!i) start = clock();
+            for (int j = 0; j < 25; ++j) {
+                int u = (i+6+j)%96;
+                sw_draw_textured_rect_scaled(j%5*64,j/5*48,64,48,u,0,u+30,22,
+                                             624,490,8|((j%3)<<7));
+            }
+        }
+        fprintf(stderr, "%dx filtered rectangle %.3f ms/frame\n", s,
+                1000.0*(clock()-start)/(32*CLOCKS_PER_SEC));
+        printf("%dx rectangle %08x\n",s,digest(g_hr,(size_t)g_hr_w*g_hr_h*2));
         // Exercise large stretched, reversed and clipped HUD/background quads.
         sw_set_texture_filter(0);
         sw_set_draw_area(4, 3, 319, 239);

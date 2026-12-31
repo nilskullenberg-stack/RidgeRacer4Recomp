@@ -103,6 +103,10 @@ def write_test_disc(folder, workload=None):
         code.extend([0x3c0a8010, 0x240b0055, 0x240c0100, 0xad4b0000,
                      0x8d4d0000, 0x258cffff, 0x01ac5826, 0x1580fffb,
                      0x256b0001, 0x1000fff8, 0])
+    elif workload == 'load':
+        # Read back a changing RAM word in a conditional branch slot.
+        code.extend([0x3c0a8010, 0x240b0055, 0x240c0400, 0xad4b0000,
+                     0x258cffff, 0x01ac5826, 0x1580fffc, 0x8d4d0000, 0x1000fffa, 0])
     elif workload == 'store':
         # Accumulate through RAM and publish each result in the delay slot.
         code.extend([0x3c0a8010, 0x240b0055, 0xad4b0000, 0x240c0400,
@@ -133,14 +137,26 @@ def write_test_disc(folder, workload=None):
         code.extend([0x240c0400, 0xad4b0000, 0x8d4d0000, 0x258cffff,
                      0x01ac5826, 0x1580fffb, 0x256b0001])
         code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0])
-    elif workload == 'quads':
+    elif workload in ('quads', 'bands'):
         # Make an opaque red texture at (640,0) in VRAM and draw textured
         # quads at (40,36)..(72,60). Leave the green center visible.
         for value in (0xe3000000, 0xe403bd3f, 0xe5000000, 0x020000ff, 640, 0x00200020):
             gpu(value, 0x1810)
         code.extend([0x3c0a8010, 0x240b0055])
+        clut, page = 0, 0x10a
+        if workload == 'bands':
+            # 4-bit texture at x=640. Alternate index 0 and index 1
+            # in horizontal stripes. The palette sits at (512,300).
+            clut, page = (300 << 6) | 32, 10
+            for value in (0xa0000000, (300 << 16) | 512, 0x00010002, 0x7c00001f,
+                          0x02000000, 640, 0x00200010):
+                gpu(value, 0x1810)
+            for row in (2, 7, 15, 20):
+                # RGB888 (136,64,32) becomes four packed 1s in RGB555.
+                for value in (0x02204088, (row << 16) | 640, 0x00030010):
+                    gpu(value, 0x1810)
         start = len(code)
-        for value in (0x2c808080, 0x00240028, 0, 0x00240048, 0x010a001f,
+        for value in (0x2c808080, 0x00240028, clut << 16, 0x00240048, (page << 16) | 31,
                       0x003c0028, 0x001700, 0x003c0048, 0x00171f):
             gpu(value, 0x1810)
         # Mix in a bounded load/store loop between draw packets.
@@ -235,6 +251,8 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                 window.filterLost = false;
                 Module.reportFrame = (...args) => {
                     if (bilinear && !(Module.videoFlags & 2)) window.filterLost = true;
+                    const profile = Module.runtimeProfile;
+                    if (profile?.rendererScale && bilinear && !profile.bilinear) window.filterLost = true;
                     samples.push([...args, Module.movieStall || 0]);
                     return report(...args);
                 };
@@ -264,7 +282,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
         else:
             raise AssertionError('Test program did not produce the expected display')
         if workload:
-            if workload in ('quads', 'sprites'):
+            if workload in ('quads', 'bands', 'sprites'):
                 rect = page.locator('#canvas').bounding_box()
                 image = Image.open(io.BytesIO(png)).convert('RGB')
                 x = round(rect['x'] + rect['width'] * 56 / 320)
@@ -285,6 +303,18 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                             if not bands or bands[-1] != color:
                                 bands.append(color)
                     assert 'BRBRBRB' in ''.join(bands), bands
+            # Older players reset the filter at GP1(00h) and only reported
+            # the requested setting. Force an actual settings transition
+            # after boot on those builds. A new player must pass without it.
+            if bilinear:
+                page.wait_for_function('samples.length > 0')
+            if bilinear and page.evaluate('Module.runtimeProfile?.rendererScale == null'):
+                page.evaluate("document.getElementById('textures').click()")
+                page.wait_for_function('!(Module.videoFlags & 2) && filterLost')
+                page.evaluate("""() => {
+                    document.getElementById('textures').click();
+                    window.filterLost = false;
+                }""")
             # Discard two reporting intervals after the screenshot and boot.
             page.evaluate('samples.length = 0')
             # Distinguish renderer CPU usage from wall time lost to other
@@ -313,7 +343,31 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
             session.detach()
             samples = page.evaluate('([n, count]) => samples.slice(n,n+count)', [warmup, windows])
             if bilinear:
+                actual = page.evaluate('Module.runtimeProfile?.rendererScale')
+                if actual is not None:
+                    assert actual == scale, (actual, scale)
+                    assert page.evaluate('Module.runtimeProfile.bilinear'), 'Renderer lost filter after reset'
                 assert page.evaluate('!filterLost && !!(Module.videoFlags & 2)'), 'Filtering disabled during benchmark'
+                if workload == 'bands' and scale > 1:
+                    # Sample real stripe boundaries after timing. Keep the
+                    # browser's final image scaling the same for both frames.
+                    def column():
+                        shot = Image.open(io.BytesIO(page.screenshot(timeout=15000))).convert('RGB')
+                        return [shot.getpixel((x, y)) for y in range(
+                            round(rect['y'] + rect['height'] * 36 / 240),
+                            round(rect['y'] + rect['height'] * 60 / 240))]
+                    filtered = column()
+                    page.evaluate("""() => {
+                        samples.length = 0;
+                        document.getElementById('textures').click();
+                    }""")
+                    page.wait_for_function('samples.length >= 2 && filterLost')
+                    nearest = column()
+                    # The source has only red and blue. Interpolating
+                    # along the eight edges should change several pixels,
+                    # even when the final resize already smooths the image.
+                    changed = sum(abs(a[0] - b[0]) > 25 for a, b in zip(filtered, nearest))
+                    assert changed >= 4, f'Filter changed only {changed} stripe pixels'
             names = ['fps', 'speed', 'queue_ms', 'underrun_ms', 'dropped_ms', 'gap_ms',
                      'work_ms', 'draw_ms', 'wait_ms', 'skipped', 'instructions']
             # Guest instruction counts per NTSC tick on the pinned runtime.
@@ -343,9 +397,9 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                            for row in restored), restored
             else:
                 expected = {
-                    'memory': 326804, 'scratch': 564480, 'store': 256664,
+                    'memory': 326804, 'scratch': 564480, 'store': 256664, 'load': 282240,
                     'calls': 564480, 'compare': 564480, 'branches': 564480,
-                    'quads': 284970, 'sprites': 282700, 'busy': 282500, 'stream': 282500
+                    'bands': 284970, 'quads': 284970, 'sprites': 282700, 'busy': 282500, 'stream': 282500
                 }[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
@@ -408,7 +462,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'scratch', 'store', 'quads', 'sprites', 'poll', 'movie', 'busy', 'stream'],
+    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'scratch', 'store', 'load', 'quads', 'bands', 'sprites', 'poll', 'movie', 'busy', 'stream'],
                         help='Report steady-state samples after boot, using the configured entry PC')
     parser.add_argument('--windows', type=int, default=6,
                         help='Number of one-second benchmark reports to collect (6 to 600)')
@@ -416,14 +470,14 @@ if __name__ == '__main__':
     parser.add_argument('--assist', action='store_true', help='Allow adaptive timing on busy or stream benchmarks')
     parser.add_argument('--cpu-throttle', default=1, type=int, choices=range(1, 7),
                         help='Chromium CPU slowdown factor during a benchmark, after boot')
-    parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads or sprites test')
+    parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads, bands or sprites test')
     args = parser.parse_args()
     if not 6 <= args.windows <= 600 or (args.windows != 6 and not args.benchmark):
         parser.error('--windows requires a benchmark and a value from 6 to 600')
     if args.worker and (not args.benchmark or args.cpu_throttle != 1):
         parser.error('--worker needs a benchmark without main-thread throttling')
-    if args.bilinear and args.benchmark not in ('quads', 'sprites'):
-        parser.error('--bilinear requires --benchmark quads or sprites')
+    if args.bilinear and args.benchmark not in ('quads', 'bands', 'sprites'):
+        parser.error('--bilinear requires --benchmark quads, bands or sprites')
     if args.cpu_throttle != 1 and not args.benchmark:
         parser.error('--cpu-throttle requires --benchmark')
     if args.assist and args.benchmark not in ('busy', 'stream'):

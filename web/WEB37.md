@@ -388,8 +388,14 @@ while lowering displayed FPS.
 
 [All 342 one-second measurements](benchmarks/v3.7.6.csv) include the
 test name, worker flag, internal scale, run and report index. Speed is a
-ratio, so 1.0 means 100%. The quads tests use bilinear filtering. The
-other tests use the default filter.
+ratio, so 1.0 means 100%. The quads tests requested bilinear filtering.
+The other tests used the default filter.
+
+> **Correction in 3.7.7.** In earlier browser tests a GPU reset could
+> disable bilinear filtering even though the settings still showed it as
+> enabled. Treat the older browser results marked “filtered” as having
+> unknown filter state. The isolated renderer tests set filtering directly
+> and are unaffected.
 
 Use the 3.7.6 test script with each staged disc-only build. Set STAGE
 to the directory containing the build's index.html. The script generates
@@ -487,3 +493,156 @@ stores, 9,520 arithmetic and logical branch pairs per cache mode and
 a second version in a temporary directory. It checks the update notice
 in two tabs, launches the new version offline after both close and
 verifies that a local storage marker survives.
+
+## Web 3.7.7
+
+Expand the FPS meter to see the actual internal resolution and texture
+filter reported by the renderer. A recorded movie still uses its original
+resolution. This release leaves Movie Assist, the simulated clock,
+audio buffers and quality settings unchanged.
+
+### What changed
+
+* On the disc player the interpreter can run a branch together with an
+  aligned RAM load in its delay slot. This covers signed and unsigned byte
+  and halfword reads, word reads and the separate LUI instruction. It
+  checks device deadlines and cycle batch limits before retiring either
+  instruction. The slot sees the new link on a call. Returns and conditional
+  branches still use the register value from before the load.
+* A GPU reset used to clear bilinear filtering without updating the
+  checkbox. The renderer now restores the filter on reset. Each report
+  includes the active scale and filter, even when running in a worker.
+* For magnified bilinear triangles and stretched rectangles, the renderer
+  can resolve palette entries inside the texture bounds once per draw.
+  The enlarged surface is independent of the native video memory used
+  as the texture source.
+  A 128 KiB scratch buffer holds only the current draw's colors. Every
+  later draw reads its own palette and texture again. This avoids stale
+  colors after animated textures, palette changes and save restores.
+* For a uniform texture region, the renderer can reuse one color. This
+  requires equality of all 16 bits across the entire clamped region.
+  For two solid rows in a rectangle, the horizontal filter has the same
+  result across a whole output line. Gradients, masks and transparency
+  still use the normal shading rules. Texture windows, small triangles
+  and the native surface keep the existing path.
+
+### Reproduce the tests
+
+Use the 3.7.7 scripts for both staged players. In each case set STAGE
+to the directory containing that version's index.html. The synthetic
+programs run locally in Chromium and use no retail files.
+
+```sh
+for test in load stream calls; do
+  python3 web/test-disc-only.py "$STAGE" --benchmark "$test" --worker
+done
+for test in bands quads; do
+  python3 web/test-disc-only.py "$STAGE" --benchmark "$test" --worker --bilinear --scale 4
+done
+python3 web/test-disc-only.py "$STAGE" --benchmark bands --worker --bilinear --scale 2 --windows 30
+bash web/compare-hires.sh build-web-optimized v3.7.6 --renderer
+bash web/test-hires.sh build-web-optimized
+```
+
+The load program reads back a changing RAM word at a branch. The stream
+test issues synthetic MDEC commands between shifts and RAM operations.
+Calls exercise transfers across a page boundary. The graphics tests
+combine a CPU loop with textured polygons. Quads uses a solid direct
+color. Bands checks the visible stripe order of a 4-bit indexed texture.
+The first calibration of the load loop assumed the instruction budget
+of the store loop. That run failed its count check and was discarded.
+The final comparison checks both builds against 282,240 instructions
+per tick for this program.
+
+On 3.7.6 the script switches the filter off after boot, waits for a
+report with it off, then switches it back on. On 3.7.7 the script
+requires filtering to survive startup and checks the renderer's
+reported setting. Both builds discard two intervals before measurement.
+The comparison uses the same scenes in worker mode on Linux Chromium.
+These tests use no idle skips or Movie Assist. FPS counts presentations,
+including repeated images. Speed measures emulated time per real second.
+
+### Browser results
+
+[All 156 one-second reports](benchmarks/v3.7.7.csv) came from Chromium
+156 on Linux with a two-core CPU quota. Each column shows the median
+across the reports for that version. Work measures elapsed time inside
+emulation per tick, excluding the final draw and wait. The CPU workloads
+ran twice per build with the order reversed. Each graphics workload ran
+once per build. We checked instruction counts against the same budgets
+on both builds. Neither build skipped presentations in these runs.
+
+| Workload | Reports per version | 3.7.6 work ms | 3.7.7 work ms | 3.7.6 FPS | 3.7.7 FPS | Work change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bands 2× | 30 | 24.57 | 13.49 | 36.24 | 59.85 | -45.1% |
+| Bands 4× | 6 | 61.37 | 13.35 | 14.41 | 46.06 | -78.2% |
+| Solid quads 4× | 6 | 36.80 | 12.34 | 22.06 | 48.59 | -66.5% |
+| Branch and load | 12 | 14.93 | 9.60 | 58.35 | 59.94 | -35.7% |
+| Video stream | 12 | 9.06 | 7.30 | 59.93 | 59.94 | -19.3% |
+| Calls | 12 | 22.29 | 19.75 | 40.73 | 44.57 | -11.4% |
+
+The 2× striped texture test spent eight reports below 95% speed, down
+from all 30. Missing audio fell from 130.6 to 26.1 ms. Dropped audio rose
+from zero to 2.2 ms. The 4× tests are deliberately favorable to color
+reuse. The stripe test improved substantially, but all six reports still
+fell below 95% speed at 4×. The solid texture test had 11.6 ms of missing
+audio on 3.7.7. Neither test measures a retail track.
+
+The branch and load test took 14.76 and 14.93 ms per tick in the two old
+runs and 8.90 and 11.11 ms in the new runs. Each retired 282,240 guest
+instructions per tick. Total missing audio rose from zero to 5.8 ms.
+The synthetic video stream had no missing audio in either version.
+
+The calls test was noisy. Its second run took 27.13 ms on 3.7.7 versus
+25.68 ms on 3.7.6. Missing audio over both runs rose from 81 to 534 ms.
+This case still overloads the CPU. A higher median FPS can coexist with
+long stalls. The browser measurements cannot establish consistent 60 FPS,
+movie synchronization or performance on an M2–M4 MacBook.
+
+### Renderer comparisons
+
+Each pass used the median of four Node 24 WebAssembly runs per build,
+alternating their order. The table records milliseconds per synthetic
+frame. The two passes are independent. The mixed scene includes sprites,
+triangles and scanout. The filtered scene draws the same geometry with
+bilinear filtering. The palette and rectangle tests isolate enlarged
+textures.
+
+| Scene | 3.7.6 pass 1 | 3.7.7 pass 1 | 3.7.6 pass 2 | 3.7.7 pass 2 |
+| --- | ---: | ---: | ---: | ---: |
+| 2x mixed | 4.04 | 4.19 | 3.88 | 4.17 |
+| 2x filtered | 11.27 | 10.77 | 10.44 | 11.96 |
+| 2x magnified palette | 6.06 | 4.51 | 6.21 | 4.75 |
+| 2x filtered rectangle | 8.80 | 7.22 | 9.09 | 7.73 |
+| 2x scaled sprite | 1.88 | 1.92 | 1.98 | 2.02 |
+| 2x blended triangle | 2.62 | 2.78 | 2.77 | 3.01 |
+| 3x mixed | 7.17 | 7.62 | 7.90 | 8.90 |
+| 3x filtered | 22.60 | 20.33 | 22.02 | 20.33 |
+| 3x magnified palette | 11.13 | 8.69 | 11.44 | 8.32 |
+| 3x filtered rectangle | 16.97 | 13.64 | 18.08 | 14.36 |
+| 3x scaled sprite | 2.26 | 1.97 | 2.03 | 1.97 |
+| 3x blended triangle | 5.47 | 5.34 | 6.33 | 6.33 |
+| 4x mixed | 11.67 | 12.88 | 11.92 | 13.29 |
+| 4x filtered | 31.58 | 34.62 | 41.56 | 31.90 |
+| 4x magnified palette | 19.38 | 14.00 | 20.02 | 15.05 |
+| 4x filtered rectangle | 29.50 | 22.89 | 33.22 | 24.36 |
+| 4x scaled sprite | 2.33 | 2.43 | 2.41 | 2.74 |
+| 4x blended triangle | 11.16 | 9.08 | 9.52 | 9.56 |
+| 1x fill/copy/scanout | 0.09 | 0.09 | 0.08 | 0.10 |
+
+The magnified palette and filtered rectangle scenes got faster in both
+passes at every scale. At 4× the palette scene took 25–28% less time,
+while the unfiltered mixed scene took 10–12% more. The 4× filtered
+mixed scene was slower in the first pass and faster in the second.
+On a MacBook start with Balanced at 2×, then compare a saved race with
+the same settings on both versions.
+
+The renderer matched the pinned framework's output, native VRAM, scaled
+surface and dirty rows from 1× through 4×. Tests include changing palettes,
+clipped and reversed rectangles, modulated colors, transparent areas and
+mask bits. The CPU tests passed 17,280 load slots, 10,080 branch pairs
+and 81,920 Movie Assist timing cases per cache mode. The staged player
+also passed boot, worker, SDL fallback, save-state and offline checks.
+An upgrade test loaded 3.7.6 in two tabs, installed 3.7.7, closed both
+tabs, then started the worker offline and verified the cached runtime
+files and a persistent storage marker.
