@@ -25,13 +25,17 @@ int main(void) {
     assert(!web_plain_store_allowed(0x8000fffcu));
     assert(!web_plain_store_allowed(0xc0010000u));
     assert(!web_plain_store_allowed(0x1f801800u));
+    assert(!web_plain_store_allowed(0x1f800400u));
+    assert(!web_plain_store_allowed(0xdf800000u));
     assert(!web_plain_store_allowed(D44_PHYS));
     uint32_t sr = 0x10000;
     memory_set_sr_ptr(&sr);
     assert(!web_plain_store_allowed(addr));
+    assert(!web_plain_store_allowed(0x1f800000));
     sr = 0;
     g_overlay_flush_pending_cycles = flush;
     assert(!web_plain_store_allowed(addr));
+    assert(!web_plain_store_allowed(0x9f8003fc));
     g_overlay_flush_pending_cycles = NULL;
     text_ref_image = ram;
     text_ref_lo = 0x10000;
@@ -69,5 +73,14 @@ int main(void) {
     --g_dma_exec_depth;
     g_ram_read_watch_active = 1;
     assert(!web_plain_byte_allowed());
+    assert(web_plain_store_allowed(0x1f8003fc));
+    assert(web_plain_store_allowed(0x9f8003fe));
+    assert(web_plain_store_allowed(0xbf8003ff));
+    web_plain_store(0x1f8003fc, 0x11223344, 4);
+    web_plain_store(0x9f8003fe, 0x5566, 2);
+    web_plain_store(0xbf8003ff, 0x77, 1);
+    uint32_t last;
+    memcpy(&last, scratchpad + 1020, 4);
+    assert(last == 0x77663344 && g_guest_store_count == 6 && traced == 3 && captured == 3);
     puts("RAM mirror, observer and write barrier checks passed.");
 }

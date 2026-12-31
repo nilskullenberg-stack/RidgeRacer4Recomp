@@ -28,8 +28,11 @@ See [Web 3.7 changes, measurements and remaining work](WEB37.md).
   Use **Standard mode** to return. Each mode stores its own preferences.
 - On supported secure hosts, **Save player offline** caches the player,
   two cover images and notices. After confirmation reopen the same URL.
-  Keep your own BIN/CUE. Browser storage may be evicted. Close all player
-  tabs to let a downloaded update take over.
+  Keep your own BIN/CUE. Browser storage may be evicted. To check for
+  updates, click the button again from a fresh launch while online.
+  When the launcher says **Update saved**, save your progress and close
+  all player tabs. Reopen the player and check the version in the header.
+  Clearing site data also removes local saves.
 - Expand the meter to see estimated load, slow frames and audio pressure.
   Software rendering counts toward work. The CPU label is an estimate.
   Use the extended test with the same save slot for more reliable comparisons.
@@ -288,6 +291,8 @@ python3 web/test-disc-only.py build/hosted --benchmark busy
 python3 web/test-disc-only.py build/hosted --benchmark busy --assist
 python3 web/test-disc-only.py build/hosted --benchmark busy --assist --cpu-throttle 3
 python3 web/test-disc-only.py build/hosted --benchmark memory
+python3 web/test-disc-only.py build/hosted --benchmark scratch --worker --windows 75
+python3 web/test-disc-only.py build/hosted --benchmark store --worker
 python3 web/test-disc-only.py build/hosted --benchmark calls
 python3 web/test-disc-only.py build/hosted --benchmark compare
 python3 web/test-disc-only.py build/hosted --benchmark branches
@@ -296,6 +301,13 @@ python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4 --bilinear
 python3 web/test-disc-only.py build/hosted --benchmark sprites --scale 4 --bilinear
 ```
+
+The scratch test runs the memory loop against the PSX scratchpad. The store
+test writes a result in a conditional branch delay slot each iteration.
+Both check the expected instruction budget and reject idle skipping. For
+sustained measurements, use `--windows` to collect 6 to 600 one-second
+reports after warmup. Compare early and late samples from the same run to
+spot slowdowns that a single median can hide.
 
 The stream test issues 24-bit MDEC commands to decode a synthetic flat
 macroblock between RAM loops with a shift instruction in a branch delay

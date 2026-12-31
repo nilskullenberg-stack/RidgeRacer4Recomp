@@ -200,11 +200,24 @@ static __attribute__((noinline)) int web_compare_alu(
     return web_finish_alu(cpu, pc, op, rs, rt, rd, op ? rt : rd, value);
 }
 
+static inline int web_read_value(CPUState *cpu, unsigned rt, unsigned op, const uint8_t *src) {
+    if (op == 0x23) memcpy(&cpu->gpr[rt], src, 4);
+    else if (op == 0x20 || op == 0x24)
+        cpu->gpr[rt] = op == 0x20 ? (uint32_t)(int8_t)*src : *src;
+    else {
+        uint16_t v;
+        memcpy(&v, src, 2);
+        cpu->gpr[rt] = op == 0x21 ? (uint32_t)(int16_t)v : v;
+    }
+    cpu->gpr[0] = 0;
+    return 1;
+}
+
 // Aligned main RAM only. Reserve both charges before touching the
 // interlock. Byte reads use psx_advance_cycles in memory.c, which publishes
 // pending charges immediately, unlike the inline word and halfword paths.
 extern int web_plain_byte_allowed(void);
-static __attribute__((noinline)) int web_try_load(
+static inline __attribute__((always_inline)) int web_try_load(
         CPUState *cpu, uint32_t addr, unsigned rs, unsigned rt, unsigned op) {
     if (g_psx_load_delay <= 0 || g_ls_mode || g_ds_recording ||
         g_ls_replay_active || g_event_step_conservative || psx_in_device_service ||
@@ -236,18 +249,11 @@ static __attribute__((noinline)) int web_try_load(
     g_psx_cyc_batch = pending + 5 + ((cpu->read_fudge >> 4) & 2u);
     cpu->ld_which_t = (uint8_t)rt;
     const uint8_t *src = g_psx_ram + (addr & 0x1fffffu);
-    if (op == 0x23) memcpy(&cpu->gpr[rt], src, 4);
-    else if (byte) {
+    if (byte) {
         psx_cycle_count += g_psx_cyc_batch;
         g_psx_cyc_batch = g_psx_cyc_batch_limit = 0;
-        cpu->gpr[rt] = op == 0x20 ? (uint32_t)(int8_t)*src : *src;
-    } else {
-        uint16_t v;
-        memcpy(&v, src, 2);
-        cpu->gpr[rt] = op == 0x21 ? (uint32_t)(int16_t)v : v;
     }
-    cpu->gpr[0] = 0;
-    return 1;
+    return web_read_value(cpu, rt, op, src);
 }
 
 extern void psx_write_word(uint32_t, uint32_t);
@@ -256,18 +262,45 @@ extern void psx_write_byte(uint32_t, uint8_t);
 extern int web_plain_store_allowed(uint32_t addr);
 extern void web_plain_store(uint32_t addr, uint32_t value, unsigned width);
 
-static inline int web_memory(CPUState *cpu, uint32_t pc, const WebDecoded *d) {
-    unsigned rs = d->rs, rt = d->rt, op = d->op;
-    uint32_t addr = cpu->gpr[rs] + d->arg;
-    if (addr >= 0xc0000000u || (addr & 0x1fffffffu) >= 0x00800000u) return 0;
+extern uint8_t *memory_get_scratchpad_ptr(void);
+
+// The 1 KiB scratchpad has no RAM completion delay or give-back. Preserve
+// the base charge and the pending load's dependencies just as memory.c does.
+// Only aligned accesses wholly inside the scratchpad can reach this helper.
+static __attribute__((noinline)) int web_scratch_load(
+        CPUState *cpu, uint32_t offset, unsigned rs, unsigned rt, unsigned op) {
+    if (g_psx_load_delay <= 0 || g_ls_mode || g_ds_recording ||
+        g_ls_replay_active || g_event_step_conservative || psx_in_device_service ||
+        g_psx_cyc_local_acc || g_psx_cyc_bb_defer || !web_plain_byte_allowed()) return 0;
+    uint32_t pending = g_psx_cyc_batch;
+    if (psx_next_service_cycle <= psx_cycle_count ||
+        psx_next_service_cycle - psx_cycle_count <= (uint64_t)pending + 1 ||
+        (pending && (uint64_t)pending + 1 >= g_psx_cyc_batch_limit)) return 0;
+    // Mirror psx_cyc_base without entering the suspendable service path.
+    uint8_t *credit = &cpu->read_absorb[cpu->read_absorb_which];
+    if (*credit) --*credit;
+    else {
+        if (!pending) {
+            uint64_t room = psx_next_service_cycle - psx_cycle_count;
+            g_psx_cyc_batch_limit = room < PSX_CYC_BATCH_SOFT ? (uint32_t)room : PSX_CYC_BATCH_SOFT;
+        }
+        g_psx_cyc_batch = pending + 1;
+    }
+    if (rs) cpu->read_absorb[rs] = 0;
+    if (cpu->ld_which_t == rt) cpu->ld_which_t = 0;
+    psx_cyc_lds(cpu);
+    cpu->read_absorb[cpu->read_absorb_which] = 0;
+    cpu->read_absorb_which = cpu->ld_absorb = 0;
+    cpu->ld_which_t = (uint8_t)rt;
+    const uint8_t *src = memory_get_scratchpad_ptr() + offset;
+    return web_read_value(cpu, rt, op, src);
+}
+
+// Check every rejection condition before retiring a branch with a store
+// slot. Reuse the ordinary store checks, write barrier and cycle accounting.
+static inline unsigned web_store_width(CPUState *cpu, uint32_t pc, unsigned op, uint32_t addr) {
     unsigned width;
     switch (op) {
-    case 0x23:
-        if ((addr & 3) || psx_ws_is_cull_plane_nx_site(pc) ||
-            psx_ws_is_cull_xclip_load_site(pc)) return 0;
-        break;
-    case 0x21: case 0x25: if (addr & 1) return 0; break;
-    case 0x20: case 0x24: break;
     case 0x28:
         if (cpu->write_byte != psx_write_byte) return 0;
         width = 1;
@@ -283,10 +316,14 @@ static inline int web_memory(CPUState *cpu, uint32_t pc, const WebDecoded *d) {
         break;
     default: return 0;
     }
-    if (op < 0x28) return web_try_load(cpu, addr, rs, rt, op);
     if (g_ls_mode || g_ds_recording || psx_in_device_service ||
-        g_psx_cyc_local_acc || g_psx_cyc_bb_defer ||
-        !web_plain_store_allowed(addr) || !web_try_charge(cpu)) return 0;
+        g_psx_cyc_local_acc || g_psx_cyc_bb_defer || !web_plain_store_allowed(addr)) return 0;
+    return width;
+}
+
+static inline int web_retire_store(CPUState *cpu, uint32_t pc, unsigned rs, unsigned rt,
+                                   uint32_t addr, unsigned width) {
+    if (!web_try_charge(cpu)) return 0;
     if (rs) cpu->read_absorb[rs] = 0;
     if (rt) cpu->read_absorb[rt] = 0;
     psx_cyc_lds(cpu);
@@ -295,10 +332,45 @@ static inline int web_memory(CPUState *cpu, uint32_t pc, const WebDecoded *d) {
     return 1;
 }
 
-// Fuse a branch and a common ALU slot. Both fetches and both cycle charges
-// must be safe before committing either instruction. The slot cannot modify
-// code or call a device. Stores, exceptions and all other slots go through
-// the ordinary branch handler, which resolves calls AFTER executing the slot.
+// Keep LW and SW separate so the compiler can fold the width, alignment
+// and extension checks on the common path. Use the same timing and store
+// guards as narrower accesses.
+static inline int web_memory(CPUState *cpu, uint32_t pc, const WebDecoded *d) {
+    unsigned rs = d->rs, rt = d->rt, op = d->op;
+    uint32_t addr = cpu->gpr[rs] + d->arg;
+    if (op == 0x23) {
+        if (addr >= 0xc0000000u || (addr & 3) || psx_ws_is_cull_plane_nx_site(pc) ||
+            psx_ws_is_cull_xclip_load_site(pc)) return 0;
+        uint32_t phys = addr & 0x1fffffffu;
+        if (phys < 0x00800000u) return web_try_load(cpu, addr, rs, rt, 0x23);
+        if (phys - 0x1f800000u < 1024)
+            return web_scratch_load(cpu, phys - 0x1f800000u, rs, rt, 0x23);
+        return 0;
+    }
+    if (op == 0x2b) {
+        if (!web_store_width(cpu, pc, 0x2b, addr)) return 0;
+        return web_retire_store(cpu, pc, rs, rt, addr, 4);
+    }
+    if (op >= 0x28) {
+        unsigned width = web_store_width(cpu, pc, op, addr);
+        return width && web_retire_store(cpu, pc, rs, rt, addr, width);
+    }
+    if (addr >= 0xc0000000u) return 0;
+    switch (op) {
+    case 0x21: case 0x25: if (addr & 1) return 0; break;
+    case 0x20: case 0x24: break;
+    default: return 0;
+    }
+    uint32_t phys = addr & 0x1fffffffu;
+    if (phys < 0x00800000u) return web_try_load(cpu, addr, rs, rt, op);
+    if (phys - 0x1f800000u < 1024)
+        return web_scratch_load(cpu, phys - 0x1f800000u, rs, rt, op);
+    return 0;
+}
+
+// Fuse a branch and a common ALU or plain store slot. Both fetches and
+// charges must be safe before committing either instruction. Keep JAL with
+// a store in the ordinary decoder because the store can change the callee.
 static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *d,
                                   unsigned slot_wait) {
     if ((pc & 0x1fffffffu) >= 0x1ffffcu || !web_fetch_hit(pc + 4) ||
@@ -339,7 +411,8 @@ static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *
     // The slot sees the new link, even if it immediately overwrites it.
     uint32_t x = d->op == 3 && a == 31 ? pc + 8 : cpu->gpr[a];
     uint32_t y = d->op == 3 && b == 31 ? pc + 8 : cpu->gpr[b];
-    uint32_t value;
+    uint32_t value = 0, address = 0;
+    unsigned width = 0;
     if (!slot) value = 0;
     else if (op == 9) {
         uint32_t widened;
@@ -359,7 +432,18 @@ static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *
     else if (op == 0 && !a && funct_field(slot) == 2) value = y >> shamt_field(slot);
     else if (op == 0 && !a && funct_field(slot) == 3)
         value = (uint32_t)((int32_t)y >> shamt_field(slot));
-    else return 0;
+    else if (op == 0 && funct_field(slot) == 4) value = y << (x & 31);
+    else if (op == 0 && funct_field(slot) == 6) value = y >> (x & 31);
+    else if (op == 0 && funct_field(slot) == 7) value = (uint32_t)((int32_t)y >> (x & 31));
+    else if (op == 0 && funct_field(slot) == 0x27) value = ~(x | y);
+    else if (op == 0 && funct_field(slot) == 0x23) {
+        if (!a && psx_ws_is_cull_negsub_site(pc + 4)) return 0;
+        value = x - y;
+    } else if (op >= 0x28 && d->op != 3) {
+        address = x + (uint32_t)simm16_field(slot);
+        width = web_store_width(cpu, pc + 4, op, address);
+        if (!width) return 0;
+    } else return 0;
 
     // The reservation above includes any pending batch. Neither charge
     // can fail or reach a device deadline, even if both credits are zero.
@@ -371,7 +455,8 @@ static inline int web_branch_pair(CPUState *cpu, uint32_t pc, const WebDecoded *
     // Movie Assist also charges the delay slot. Its branch wait already
     // published the pending batch and the reservation covers both charges.
     psx_cycle_count += slot_wait;
-    web_finish_alu(cpu, pc + 4, op, a, b, dst, dst, value);
+    if (width) web_retire_store(cpu, pc + 4, a, b, address, width);
+    else web_finish_alu(cpu, pc + 4, op, a, b, dst, dst, value);
     cpu->pc = target;
     return 1;
 }
