@@ -580,6 +580,44 @@ static void check_chains(void) {
     }
     overlay = 0;
     puts("7,200 chained branch timing and exit cases plus live target replacement passed.");
+
+    // Warm the second branch's slot, then overwrite it from the first
+    // branch's store slot. The next branch must see the new instruction.
+    const uint32_t second = target - 4, exit_pc = target + 4;
+    const uint32_t first_jump = 0x08000000u | ((second & 0x0fffffffu) >> 2);
+    const uint32_t second_branch = 0x10000001u;
+    const uint32_t original[] = {first_jump, 0xad4b0000, second_branch, 0x24420001};
+    const uint32_t replacement[] = {0, 0x2442fffb, 0x00031080, 0x08000000};
+    const uint32_t expected[] = {7, 2, 12, 7};
+    for (unsigned i = 0; i < sizeof replacement / sizeof *replacement; ++i) {
+        memcpy(ram + (target & 0x1fffffu) - 12, original, sizeof original);
+        CPUState cpu = {0};
+        cpu.ld_which_t = 32;
+        psx_cycle_count = 100;
+        psx_next_service_cycle = 200;
+        int transfer = 0;
+        assert(web_run_block(&cpu, second, second_branch, exit_pc, 1, &transfer) == 1 && transfer);
+        assert(cpu.gpr[2] == 1 && cpu.pc == exit_pc);
+
+        cpu.gpr[2] = 7;
+        cpu.gpr[3] = 3;
+        cpu.gpr[10] = target;
+        cpu.gpr[11] = replacement[i];
+        cpu.write_word = psx_write_word;
+        psx_cycle_count = 100;
+        quiet_left = 20;
+        uint32_t next = 0;
+        unsigned n = web_run_chain(&cpu, target - 12, first_jump, exit_pc, 3, &transfer, &next);
+        assert(cpu.gpr[2] == expected[i]);
+        if (i == 3) {
+            assert(n == 1 && !transfer && next == second && cpu.pc == second);
+            assert(psx_cycle_count == 102);
+        } else {
+            assert(n == 2 && transfer && cpu.pc == exit_pc);
+            assert(psx_cycle_count == 104);
+        }
+    }
+    puts("Warmed delay slots honor live replacement through chained stores.");
 }
 
 static void check_load_slots(void) {

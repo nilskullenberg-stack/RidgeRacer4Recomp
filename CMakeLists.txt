@@ -47,6 +47,7 @@ psxrecomp_add_runtime_target(psx-runtime
 target_compile_definitions(psx-runtime PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 
 if(EMSCRIPTEN)
+  target_sources(psx-runtime PRIVATE web/scanout.c)
   set_target_properties(psx-runtime PROPERTIES OUTPUT_NAME index SUFFIX ".html")
   # Limit the substitutions to generated game shards. The runtime, BIOS and
   # dispatch table retain their original helper definitions and entry points.

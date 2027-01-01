@@ -118,6 +118,7 @@ def check(root, folder, sdl):
             page.keyboard.press('Escape')
             page.wait_for_function("Module.presenter.status().backend === 'webgl2' && Module.sourceSize[2] === 2")
             assert page.evaluate('Module.presenter.status().width >= 1280')
+            assert page.evaluate('Module.presenter.status().simd'), 'Worker did not use SIMD scanout comparison'
             png = page.screenshot(timeout=15000)
             r, g, b = Image.open(BytesIO(png)).convert('RGB').getpixel((600,425))
             assert g > 220 and max(r,b) < 25, (r,g,b)

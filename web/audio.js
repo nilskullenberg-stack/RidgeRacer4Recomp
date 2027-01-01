@@ -196,7 +196,8 @@ Module['webAudio'] = (() => {
       last = now;
       // Track the worst gap per two-second window. Occasional missed
       // VBlanks must not pin the reserve at a much older stall's peak.
-      const floor = [18, 72].includes(Module.audioReserve) ? Module.audioReserve : 28;
+      const reserve = Module.audioReserve;
+      const floor = reserve === 18 || reserve === 72 ? reserve : 28;
       const need = Math.min(120, Math.max(floor, gap + (gap > 30 ? 20 : 10)));
       peak = Math.max(peak, need);
       this.targetMs = Math.max(this.targetMs, need);
