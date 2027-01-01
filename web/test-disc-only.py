@@ -11,6 +11,7 @@ from pathlib import Path
 from shutil import which
 from statistics import median
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 import pycdlib
 from PIL import Image
@@ -221,7 +222,7 @@ def write_test_disc(folder, workload=None):
     (folder / 'demo.cue').write_text('FILE "demo.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
 
 
-def check(root, folder, workload=None, scale=1, assist=False, throttle=1, bilinear=False, worker=False, windows=6):
+def check(root, folder, workload=None, scale=1, assist=False, throttle=1, bilinear=False, worker=False, windows=6, webgl=False):
     requests = []
     origin = 'https://player.test/'
     assets = {'index.html', 'index.js', 'index.wasm', 'index.data', 'apex.webp'}
@@ -246,25 +247,29 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
         picker = page.locator('#pickArea.picker input')
         picker.wait_for(state='attached')
         if workload:
-            page.evaluate('''([scale, bilinear]) => {
+            page.evaluate('''([scale, bilinear, webgl]) => {
+                if (webgl || bilinear) document.getElementById('autoScale').checked = false;
                 if (bilinear) {
-                    document.getElementById('autoScale').checked = false;
                     document.getElementById('textures').checked = true;
                 }
                 const picker = document.getElementById('scale');
-                picker.value = String(scale);
+                if (webgl === 'startup') document.getElementById('upscale').value = 'webgl2';
+                picker.value = String(webgl === 'switch' ? 1 : scale);
                 picker.dispatchEvent(new Event('change'));
                 const report = Module.reportFrame;
                 window.samples = [];
                 window.filterLost = false;
                 Module.reportFrame = (...args) => {
                     if (bilinear && !(Module.videoFlags & 2)) window.filterLost = true;
+                    if (webgl === 'startup' && !window.bootSurface && Module.sourceSize?.[1] >= 400) {
+                        window.bootSurface = [...Module.sourceSize, Module.presenter.status().backend];
+                    }
                     const profile = Module.runtimeProfile;
                     if (profile?.rendererScale && bilinear && !profile.bilinear) window.filterLost = true;
                     samples.push([...args, Module.movieStall || 0]);
                     return report(...args);
                 };
-            }''', [scale, bilinear])
+            }''', [scale, bilinear, webgl])
         if workload in ('busy', 'stream') and not assist:
             page.evaluate("""() => {
                 const el = document.getElementById('movieAssist');
@@ -272,6 +277,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                 el.checked = false;
                 el.dispatchEvent(new Event('change'));
             }""")
+        started = monotonic()
         picker.set_input_files([folder / 'demo.cue', folder / 'demo.bin'])
         page.wait_for_selector('#launch', state='hidden')
         if workload in ('movie', 'busy', 'stream'):
@@ -288,7 +294,29 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
             elif g > 220 and r < 25 and b < 25:
                 break
         else:
-            raise AssertionError('Test program did not produce the expected display')
+            stats = page.evaluate('[Module.sourceSize, Module.presenter?.status()]')
+            raise AssertionError(f'Test display mismatch, center pixel {(r,g,b)}, state {stats}')
+        startup_seconds = round(monotonic() - started, 3)
+        if webgl == 'startup':
+            boot = page.evaluate('window.bootSurface')
+            assert boot and boot[2] == 1 and boot[-1] == 'sdl', boot
+            assert int(page.input_value('#scale')) == scale, 'Lost the saved scale during boot'
+            assert page.evaluate('Module.requestedScale') == scale
+        if webgl == 'switch':
+            # Boot in SDL first. Switching after the test image appears
+            # keeps software WebGL initialization outside the measured scene.
+            page.evaluate("""scale => {
+                document.getElementById('scale').value = String(scale);
+                const el = document.getElementById('upscale');
+                el.value = 'webgl2';
+                el.dispatchEvent(new Event('change'));
+            }""", scale)
+        if webgl:
+            page.wait_for_function("Module.presenter.status().backend === 'webgl2' && "
+                                   f"Module.sourceSize[2] === {scale}")
+            png = page.screenshot(timeout=15000)
+            r, g, b = Image.open(io.BytesIO(png)).convert('RGB').getpixel((600, 425))
+            assert g > 220 and max(r, b) < 25, (r, g, b)
         if workload:
             if workload in ('quads', 'bands', 'sprites', 'triangles'):
                 rect = page.locator('#canvas').bounding_box()
@@ -425,11 +453,21 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
             if workload in ('movie', 'busy', 'stream'):
                 width, height, factor, movie = page.evaluate('Module.sourceSize')
                 assert movie and width == 320 and height > 0 and factor == 1, (width, height, factor, movie)
-            surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
+            if webgl:
+                stats = page.evaluate('Module.presenter.status()')
+                assert stats['backend'] == 'webgl2' and stats['frames'] > 0, stats
+                assert page.evaluate('Module.sourceSize[2]') == scale
+                surface = [stats['width'], stats['height']]
+            else:
+                surface = page.evaluate('[Module.canvas.width, Module.canvas.height]')
             assert surface[0] * 3 == surface[1] * 4 and surface[0] >= 320 * scale, surface
             medians = {name: round(median(col), 4) for name, col in zip(names, zip(*samples))}
             result = dict(workload=workload, worker=worker, scale=scale, canvas=surface, throttle=throttle, bilinear=bilinear,
                           medians=medians, samples=samples)
+            if webgl:
+                result['presenter'] = stats
+                if webgl == 'startup':
+                    result.update(boot_surface=boot, startup_seconds=startup_seconds)
             rate = 59.94 * sum(row[1] for row in samples) / len(samples)
             # Chromium's page clock excludes a dedicated worker.
             if (not worker and start_cpu is not None and end_cpu is not None and end_cpu > start_cpu
@@ -487,7 +525,11 @@ if __name__ == '__main__':
     parser.add_argument('--cpu-throttle', default=1, type=int, choices=range(1, 7),
                         help='Chromium CPU slowdown factor during a benchmark, after boot')
     parser.add_argument('--bilinear', action='store_true', help='Enable bilinear filtering on the fixed-scale quads, bands, triangles or sprites test')
+    parser.add_argument('--webgl', choices=('switch', 'startup'), nargs='?', const='switch',
+                        help='Switch to WebGL 2 after boot or test a preset selected at startup')
     args = parser.parse_args()
+    if args.webgl and (not args.benchmark or args.benchmark in ('movie', 'stream', 'busy')):
+        parser.error('--webgl needs a non-movie benchmark')
     if not 6 <= args.windows <= 600 or (args.windows != 6 and not args.benchmark):
         parser.error('--windows requires a benchmark and a value from 6 to 600')
     if args.worker and (not args.benchmark or args.cpu_throttle != 1):
@@ -503,6 +545,6 @@ if __name__ == '__main__':
     with TemporaryDirectory() as tmp:
         write_test_disc(Path(tmp), args.benchmark)
         check(args.root.resolve(), Path(tmp), args.benchmark, args.scale, args.assist, args.cpu_throttle,
-              args.bilinear, args.worker, args.windows)
+              args.bilinear, args.worker, args.windows, args.webgl)
         if not args.benchmark:
             print('Disc-only player booted the test program locally.')

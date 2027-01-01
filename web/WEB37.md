@@ -1,6 +1,6 @@
 # Web 3.7
 
-[Latest measurements and changes for Web 3.7.8](#web-378)
+[Latest measurements and changes for Web 3.7.9](#web-379)
 
 The [public player](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
 takes the matching US BIN and CUE. No index files or installation are needed.
@@ -766,3 +766,118 @@ The browser and renderer measurements cannot predict game speed on
 an M2–M4 MacBook. Start with Balanced at 2×, then try **Graphics →
 Optimize My Mac** from the same saved race. Save progress before
 comparing builds and keep your browser's site data intact.
+
+## Web 3.7.9
+
+### Starting with a high resolution selected
+
+The disc-only player draws the BIOS at native resolution through SDL.
+It switches to the current graphics setting at game entry, when loading
+a state or after 600 vertical blanks, whichever comes first. This keeps
+the boot screen from growing to 2560 × 1912 when you choose 4×. The
+player preserves the selected scale during startup.
+
+On Linux Chromium 156 with software WebGL 2, Web 3.7.8 did not reach
+the green test scene within 60 checks at 4×. Each check waited a second
+and then took a screenshot. Web 3.7.9 reached it in 11.2 seconds from
+file selection. The test observed a 640 × 478 source at 1× during boot
+and a 1280 × 960 canvas at 4× in the scene. The presenter reported
+4,751,360 bytes uploaded to WebGL 2 by the end of the test. This excludes
+SDL's own uploads. The previous build timed out, so there is no precise
+startup speed ratio.
+
+### Comparing frames before upload
+
+For packed images up to 5 MiB, the player now compares 16 pixels at a
+time in WebAssembly. It checks for changes and uploads only the rectangle
+covering those changes. This helps most when a menu or scene stays still.
+Movies continue to use SDL. The player also avoids constructing an array
+on audio refills and a shortcut function when polling controllers.
+
+| 1280 × 960 image | 3.7.8 JS, ms | 3.7.9 Wasm, ms |
+| --- | ---: | ---: |
+| Unchanged | 1.953 | 0.258 |
+| One pixel midway through the buffer | 1.836 | 0.256 |
+| Narrow vertical strip | 1.927 | 0.290 |
+| Opposite corners | 0.230 | 0.230 |
+| Changes in every row | 0.373 | 0.378 |
+
+These are median CPU times per frame in Node 24 using the recording
+presenter in [test-dirty-rect.js](test-dirty-rect.js). Seven rotating
+batches of 32 frames followed two warm-ups. The test excludes driver
+time, actual uploads and drawing. It measures one part of a frame.
+
+### Browser measurements
+
+The [per-second results](benchmarks/v3.7.9.csv) use synthetic discs,
+a dedicated worker and a two-core CPU quota. Each run discards two
+warm-up reports. For comparable WebGL 2 measurements, both versions
+started at 1× and switched to 4× after loading. We reversed the order
+between runs for both WebGL 2 and video streaming. Each version ran
+first once per workload. The WebGL 2 runs used 10 reports per version
+and the streams used 12 with Movie Assist off. The stripes test used
+eight per version with 3.7.9 first. The separate startup test used 10
+reports on 3.7.9.
+
+Each column shows 3.7.8 → 3.7.9. Work, Draw and FPS are medians.
+Underruns and dropped audio are totals in milliseconds.
+
+| Workload | Work ms | Draw ms | FPS | Underrun ms | Dropped ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4× WebGL 2, first pair | 7.32 → 12.20 | 3.75 → 2.92 | 59.94 → 59.73 | 0.00 → 26.12 | 89.57 → 0.00 |
+| 4× WebGL 2, second pair | 8.86 → 9.41 | 4.53 → 2.67 | 59.93 → 59.89 | 55.15 → 0.00 | 0.00 → 0.00 |
+| 1× stream, first pair | 10.88 → 8.51 | 1.61 → 1.27 | 53.77 → 59.95 | 119.00 → 23.22 | 0.00 → 72.54 |
+| 1× stream, second pair | 7.93 → 7.65 | 1.27 → 1.33 | 59.94 → 59.94 | 0.00 → 2.90 | 0.00 → 0.00 |
+| 2× bilinear stripes | 15.24 → 13.14 | 0.88 → 0.82 | 54.35 → 59.34 | 26.12 → 14.51 | 0.00 → 0.00 |
+
+Both 4× pairs spent less time on Draw, saving 0.83 and 1.86 ms per
+tick. Work increased in both runs. The static scene stayed near the
+59.94 Hz limit, so the change did little for FPS. The stripes test
+ran faster in its single pair. It uses SDL and does not exercise the
+new GPU comparison. The stream uses SDL too. Scheduling varied on the
+shared test host, so these tests cannot isolate the audio change.
+
+Both stream tests hit about 59.94 FPS on the new build. In the second
+pair, both versions reached the same median rate. The 3.7.9 runs still
+recorded 23.22 and 2.90 ms of underruns. No sustained movie speedup
+or elimination of audio gaps has been demonstrated.
+
+### Experiments left out
+
+- Caching the decoded branch delay slot helped some small loops. The
+  candidate including this change fell from 48.37 to 44.19 FPS in the
+  worker call test over 12 reports. Branches stayed close at 45.58 and
+  45.64 FPS. This was a single screening pass with several changes, so
+  it cannot isolate the cost of the cache. The release keeps the earlier
+  decoder and adds a regression test for stores that change a delay slot.
+- A different bilinear sampler accumulated RGB555 channels in place.
+  Its output matched the reference. In 15 pairs of alternating batches
+  per scale, median CPU time within a pair rose 2.2% at 2×, fell 4.6%
+  at 3× and rose 0.9% at 4×. That gave little reason to change the
+  filter for the recommended 2× preset.
+- Following more CPU branches while Movie Assist was active lost speed
+  in two synthetic stream tests. Under Chromium's 4× CPU slowdown on the
+  main thread, the median fell from 59.12 to 55.76 FPS, then from 59.89
+  to 48.88 FPS in reverse order. The adaptive wait level varied. A
+  separate fixed-wait test also slowed down. The release keeps the
+  3.7.8 CPU and Movie Assist paths.
+
+### Verification
+
+The presentation tests checked 2,412 packed frames, padded rows, memory
+growth, page flips, the 5 MiB boundary and recovery from a failed
+allocation. The pinned and web renderers matched at 1× through 4×.
+The controller tests covered both ports, remapping and split-screen
+settings. Both instruction cache modes passed the live delay-slot
+replacement and 81,920 Movie Assist timing checks.
+
+Worker and main-thread boot, save states, audio callbacks, SDL fallback,
+offline caching and a two-tab upgrade passed. After both 3.7.8 tabs
+closed, an offline launch retained the storage marker and loaded the
+3.7.9 JavaScript, WebAssembly and data files with matching checksums.
+
+These tests used synthetic programs on Linux. On an M2–M4 MacBook,
+start with Balanced or Retina at 2×. Compare the same saved race with
+the same settings if you switch versions. If the meter shows high
+Work and low Draw during a movie, changing display scale is unlikely
+to resolve the slowdown.

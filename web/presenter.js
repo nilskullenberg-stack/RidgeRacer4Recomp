@@ -3,7 +3,7 @@
 Module['presenter'] = (() => {
   let backend = 'off', scale = 1, engine, pending, glCanvas;
   let visible = false, redraw = false, smaller = 0;
-  let source, shadow, bytes, width, height, stride;
+  let source, shadow, bytes, width, height, stride, packed = false;
   const settings = new Float32Array(4);
   const totals = {frames: 0, skipped: 0, bytes: 0};
 
@@ -229,6 +229,8 @@ Module['presenter'] = (() => {
     fallback();
     pending = undefined;
     engine?.dispose();
+    if (packed) Module['_web_scanout_changes'](0, 0, 0, 0);
+    packed = false;
     source = bytes = shadow = engine = undefined;
     smaller = 0;
   }
@@ -317,8 +319,13 @@ Module['presenter'] = (() => {
       const start = y*pitch;
       prev.set(src.subarray(start, (bottom-1)*pitch+w), start);
     }
-    engine.upload(x, y, right-x, bottom-y);
-    totals.bytes += (right-x) * (bottom-y) * 4;
+    return upload(x, y, right-x, bottom-y);
+  }
+
+  function upload(x, y, w, h) {
+    if (!w) return false;
+    engine.upload(x, y, w, h);
+    totals.bytes += w * h * 4;
     return true;
   }
 
@@ -328,18 +335,34 @@ Module['presenter'] = (() => {
         ptr < 0 || ptr + (h-1)*pitch + w*4 > heap.byteLength) return fallback();
     try {
       const canvas = engine.canvas;
-      const first = !shadow || width !== w || height !== h || stride !== pitch/4;
+      const diff = Module['_web_scanout_changes'];
+      const resize = !bytes || width !== w || height !== h || stride !== pitch/4;
+      // The original JS path remains available for personal builds, padded
+      // frames and surfaces above the 5 MiB Wasm snapshot limit.
+      let rect = 0;
+      if (diff && heap === Module['HEAPU8'] && ptr && pitch === w*4 && w*h <= 1310720) {
+        rect = diff(ptr, w, h, resize || !packed) >>> 2;
+        heap = Module['HEAPU8']; // realloc may have grown Wasm memory
+      }
+      const first = resize || packed !== !!rect;
       if (first) {
+        if (packed && !rect) diff(0, 0, 0, 0);
+        packed = !!rect;
         width = w;
         height = h;
         stride = pitch/4;
-        // Retain the high-water buffer across smaller modes. First always
-        // uploads the complete current frame, including after a pitch change.
-        if (!shadow || shadow.length < stride*h) shadow = new Uint32Array(stride*h);
-        bytes = new Uint8Array(shadow.buffer);
-        engine.resize();
+        if (packed) {
+          shadow = source = undefined;
+        } else {
+          if (!shadow || shadow.length < stride*h) shadow = new Uint32Array(stride*h);
+          bytes = new Uint8Array(shadow.buffer);
+        }
+        if (resize) engine.resize();
       }
-      if (first || source.buffer !== heap.buffer || source.byteOffset !== heap.byteOffset+ptr) {
+      if (packed) {
+        if (first || bytes.buffer !== heap.buffer || bytes.byteOffset !== heap.byteOffset+ptr)
+          bytes = new Uint8Array(heap.buffer, heap.byteOffset+ptr, w*h*4);
+      } else if (first || source.buffer !== heap.buffer || source.byteOffset !== heap.byteOffset+ptr) {
         source = new Uint32Array(heap.buffer, heap.byteOffset+ptr, (h-1)*stride+w);
       }
       const out = Math.max(scale, activeScale);
@@ -353,7 +376,10 @@ Module['presenter'] = (() => {
         redraw = true;
       }
       const band = pin43 ? Math.fround(Math.min(1, h/(240*activeScale))) : 1;
-      if (!update(first) && visible && !redraw && settings[3] === band) {
+      const words = Module['HEAPU32'];
+      const changed = packed ? upload(words[rect], words[rect+1], words[rect+2], words[rect+3])
+                             : update(first);
+      if (!changed && visible && !redraw && settings[3] === band) {
         ++totals.skipped;
         return true;
       }
@@ -388,7 +414,7 @@ Module['presenter'] = (() => {
 
   function status() {
     const canvas = visible ? engine.canvas : Module.canvas;
-    return {...totals, backend:visible ? engine.name : 'sdl', width:canvas.width, height:canvas.height};
+    return {...totals, simd:visible && packed, backend:visible ? engine.name : 'sdl', width:canvas.width, height:canvas.height};
   }
   return {configure, present, fallback, status, captureCanvas};
 })();

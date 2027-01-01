@@ -1131,6 +1131,7 @@ function showDiscPicker(retry, ready) {
     return mask;
   }
   const noPads = [];
+  const menuChordPressed = pad => pad?.buttons[10]?.pressed && pad.buttons[11]?.pressed;
   function scanPads() {
     let pads;
     try { pads = navigator.getGamepads?.(); } catch {}
@@ -1372,8 +1373,7 @@ function showDiscPicker(retry, ready) {
           const first = pads[portIds[0]];
           const other = pads[portIds[1]];
           if (padNav?.checked) {
-            const chord = p => p?.buttons[10]?.pressed && p.buttons[11]?.pressed;
-            if (chord(first) || chord(other)) {
+            if (menuChordPressed(first) || menuChordPressed(other)) {
               if (!panelChord) queueMicrotask(() => {
                 if (!panel.open && document.hasFocus()) {
                   showPage('key');

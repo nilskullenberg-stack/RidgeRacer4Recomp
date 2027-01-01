@@ -294,6 +294,8 @@ python3 web/test-disc-only.py build/hosted --benchmark memory
 python3 web/test-disc-only.py build/hosted --benchmark scratch --worker --windows 75
 python3 web/test-disc-only.py build/hosted --benchmark store --worker
 python3 web/test-disc-only.py build/hosted --benchmark load --worker
+python3 web/test-disc-only.py build/hosted --benchmark load --worker --webgl startup --scale 4 --windows 10
+python3 web/test-disc-only.py build/hosted --benchmark load --worker --webgl switch --scale 4 --windows 10
 python3 web/test-disc-only.py build/hosted --benchmark bands --worker --bilinear --scale 2
 python3 web/test-disc-only.py build/hosted --benchmark triangles --worker --scale 3 --windows 12
 python3 web/test-disc-only.py build/hosted --benchmark calls --worker --windows 30
@@ -304,6 +306,17 @@ python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4
 python3 web/test-disc-only.py build/hosted --benchmark quads --scale 4 --bilinear
 python3 web/test-disc-only.py build/hosted --benchmark sprites --scale 4 --bilinear
 ```
+
+Use `--webgl startup` to verify that the disc-only player boots the BIOS
+in SDL at native resolution and switches to the selected scale and WebGL 2
+at game entry. This avoids scaling the high-resolution boot animation.
+Loading a state also ends this delay, and the player waits at most 600
+vertical blanks if it never recognizes the entry point. For comparisons
+with older versions, `--webgl switch` selects WebGL 2 once the test image
+appears. Both tests check the active scale and report upload counters.
+The load test holds a single image on screen while the CPU runs, so it
+can measure the cost of detecting duplicate frames. Use
+`--benchmark bands` for filtered geometry. Recordings use native output.
 
 The scratch test runs the memory loop against the PSX scratchpad. The store
 test writes a result in a conditional branch delay slot each iteration.
@@ -417,6 +430,27 @@ Recheck the timing and interrupt paths when changing the framework pin.
 
 The default configuration uses the software renderer. Requesting a WebGL2
 context does not convert desktop GLSL shaders to GLSL ES.
+
+### Measuring screen updates
+
+Retina and other GPU output modes compare packed frames in WebAssembly
+before uploading the smallest rectangle that contains every changed
+pixel. The comparison handles 16 RGBA pixels per iteration, with smaller
+steps at the edges. A single snapshot grows on demand up to 5 MiB and
+is released on presenter shutdown. Padded frames, larger surfaces and
+builds without the helper use the JavaScript comparison. SDL keeps its
+own display path.
+
+Run the same comparisons against a recording presenter with Node and
+Emscripten. The two timing columns give median milliseconds per frame
+for JavaScript and WebAssembly. They exclude GPU transfer and rendering.
+
+```sh
+emcc web/scanout.c -O3 -msimd128 -mbulk-memory -sMODULARIZE \
+  -sWASM_ASYNC_COMPILATION=0 -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH \
+  --no-entry -sEXPORTED_FUNCTIONS=_malloc,_free -o /tmp/r4-diff.js
+node web/test-dirty-rect.js --bench --wasm /tmp/r4-diff.js
+```
 
 ## Browser menu
 
