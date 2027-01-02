@@ -1,6 +1,6 @@
 # Web 3.7
 
-[Latest measurements and changes for Web 3.7.9](#web-379)
+[Latest measurements and changes for Web 3.7.10](#web-3710)
 
 The [public player](https://r4-web-launcher-97.bluishcypress64.chatgpt.site)
 takes the matching US BIN and CUE. No index files or installation are needed.
@@ -881,3 +881,92 @@ start with Balanced or Retina at 2×. Compare the same saved race with
 the same settings if you switch versions. If the meter shows high
 Work and low Draw during a movie, changing display scale is unlikely
 to resolve the slowdown.
+
+## Web 3.7.10
+
+The player now keeps the first changed movie image for comparison with
+the next tick. With a 30 FPS movie on a 60 Hz display, the old cache
+could spend the second tick saving the image and miss every repeat.
+Small 24-bit surfaces up to 307,200 pixels now bypass the motion
+cooldown. The player checks every pixel before reusing an image and
+still refreshes long static scenes. Input, simulation, audio and movie
+timing continue at the same rate. For video that changes every tick,
+this can cost an extra frame copy with no uploads saved.
+
+### Movie conversion and frame reuse
+
+The Wasm helper expands 16 packed RGB pixels at a time. The player fills
+only the letterbox bands with black before applying the original margin
+and cutover rules. In the Node row benchmark, a 320-pixel row took
+2.105 µs in the previous loop and 0.220 µs in the new one. At 640 pixels
+the times were 7.639 and 0.655 µs. These are medians of eight batches of
+24,000 rows per width after two warm-ups, alternating the order. User CPU
+time varied on this host. The benchmark excludes emulation, decoding
+and uploading frames.
+
+The cache test changes one pixel per new image and starts during a
+large-frame cooldown. Counts below cover 120 ticks, including the
+transition to the movie.
+
+| Ticks per image | Uploads avoided in 3.7.9 | Uploads avoided in 3.7.10 |
+| ---: | ---: | ---: |
+| 1 | 0 | 0 |
+| 2 | 0 | 60 |
+| 3 | 38 | 80 |
+| 4 | 58 | 90 |
+
+### Browser tests
+
+The [48 one-second reports](benchmarks/v3.7.10.csv) compare synthetic
+discs on Linux Chromium in worker mode under a two-core CPU quota.
+Each run discards two warm-up reports and records eight. The cadence
+test alternates two pictures roughly every two vertical blanks.
+The stream test exercises MDEC with a steady display. Movie Assist
+was disabled. The first pair ran 3.7.9 first and the second pair
+reversed the order. Stream ran 3.7.9 first.
+
+Work, Draw, and FPS are medians. FPS counts emulation presentations,
+including reused images. Reuse and missing audio are totals per run.
+Missing audio adds source and output counters, which can overlap.
+
+| Test | Version | Work ms | Draw ms | FPS | Speed | Reused | Missing ms | Dropped ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cadence 1 | 3.7.9 | 17.71 | 15.21 | 28.78 | 48.0% | 0 | 63.79 | 0.00 |
+| Cadence 1 | 3.7.10 | 16.80 | 6.38 | 35.30 | 58.9% | 149 | 40.63 | 0.00 |
+| Cadence 2 | 3.7.9 | 29.69 | 23.78 | 17.11 | 28.5% | 0 | 1258.03 | 0.00 |
+| Cadence 2 | 3.7.10 | 20.20 | 8.82 | 27.94 | 46.6% | 109 | 258.32 | 0.00 |
+| Stream | 3.7.9 | 16.70 | 1.40 | 43.28 | 72.2% | 282 | 63.85 | 0.00 |
+| Stream | 3.7.10 | 12.76 | 0.57 | 56.86 | 94.9% | 380 | 0.00 | 11.20 |
+
+The changed movie screen avoided 149 uploads in the first run and 109
+in the second. The old build reused none on this workload. Median Draw
+fell by 58% and 63% respectively. Both builds executed about 282,243
+guest instructions per tick. The difference in Work between runs shows
+that host conditions also changed, so the FPS gains cannot be attributed
+entirely to the new code. There were still audio gaps and neither version
+sustained full speed here.
+
+The single stream pair reached 56.86 FPS on the new build and had no
+reported underruns, but 11.20 ms of audio was dropped. That case does
+little drawing and the host's CPU timings varied widely. These runs
+do not establish a sustained improvement for the game's decoder or
+predict real race performance on Apple silicon.
+
+### Other changes and checks
+
+The steady AudioWorklet path multiplies by the reciprocal of 32,768
+to convert signed stereo samples. The gain ramps and queue policy
+stay the same. The synthetic sink test passed 4,096 callbacks. This
+change alone cannot repair audio starvation from slow emulation.
+
+We tested alternative CPU branch dispatch, a shortcut for empty
+branch slots and direct RAM instruction fetch. Faster arithmetic in
+some loops came with slower performance in others, including movie
+wait loops. The interpreter stays at 3.7.9. The streaming cache
+continues to reuse aligned sector views within its 4 MiB limit.
+
+The row comparison passed all 1,049,600 combinations of even VRAM
+byte offsets and output counts from 0 through 1,024. An additional
+comparison of the two staging functions checked 5,040 combinations
+of widths, clipping, margins, vertical wrapping and scene changes.
+The frame buffers and cutover counts matched exactly.

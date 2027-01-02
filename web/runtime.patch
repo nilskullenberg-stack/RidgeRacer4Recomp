@@ -225,13 +225,36 @@
 +    }
      int n = g_offline_pad_count;
      if (n < 1) n = 1;
-@@ -7063,4 +7181,5 @@
+@@ -5950,14 +6068,12 @@
+         return;
+
+-    const size_t count = (size_t)w * di->screen_height;
+-    for (size_t i = 0; i < count; i++)
+-        buf[i] = 0xFF000000u;
+-
+-    if (di->screen_origin_y >= di->screen_height)
+-        return;
+-    uint32_t rows = di->height;
+-    if (rows > di->screen_height - di->screen_origin_y)
+-        rows = di->screen_height - di->screen_origin_y;
+-    uint32_t *source = buf + (size_t)di->screen_origin_y * w;
++    // Each converted row writes all w pixels, including the right margin.
++    // Clear only the two letterbox bands, even for a fully clipped image.
++    const uint32_t top = std::min<uint32_t>(di->screen_origin_y, di->screen_height);
++    const uint32_t rows = std::min<uint32_t>(di->height, di->screen_height - top);
++    uint32_t *source = buf + (size_t)top * w;
++    std::fill(buf, source, 0xFF000000u);
++    std::fill(source + (size_t)rows * w, buf + (size_t)di->screen_height * w, 0xFF000000u);
++    if (!rows) return;
+     for (uint32_t y = 0; y < rows; y++)
+         gpu_depth24_present_row(di, di->screen_source_skip_y + y,
+@@ -7063,4 +7179,5 @@
      }
 
 +    WebDrawScope draw_scope;
      /* ---- Display from our VRAM ---- */
      probe_reached = 1;
-@@ -7109,4 +7228,17 @@
+@@ -7109,4 +7226,17 @@
              return ep;
          }
 +        if (s_force_present_after_load || s_disabled_frame_presented) web_scanout_cache.reset();
@@ -249,14 +272,14 @@
 +        } else skip_phase = 0;
          s_disabled_frame_presented = false;
          s_force_present_after_load = false;
-@@ -7235,5 +7367,5 @@
+@@ -7235,5 +7365,5 @@
              active_scale = 1;
          else
 -            active_scale = (g_video_scale > 1 && !di.depth24) ? g_video_scale : 1;
 +            active_scale = (g_video_scale > 1 && !di.depth24 && !web_compare) ? g_video_scale : 1;
 
          if (wide_present) {
-@@ -7281,9 +7413,5 @@
+@@ -7281,9 +7411,5 @@
                  depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
              } else {
 -                for (uint32_t y = 0; y < h; y++) {
@@ -267,7 +290,7 @@
 +                web_scanout15(&di, sdl_pixel_buf, present_w, h);
              }
          }
-@@ -7356,4 +7484,8 @@
+@@ -7356,4 +7482,8 @@
      int src_w = (int)present_w * active_scale;
      int src_h = (int)present_h * active_scale;
 +    web_source_w = src_w;
@@ -276,7 +299,7 @@
 +    web_movie = depth24_frame;
      if (local_viewport_crop_applied && src_w >= 2)
          src_w /= 2;
-@@ -7381,4 +7513,40 @@
+@@ -7381,4 +7511,40 @@
      if (!sdl_renderer || !sdl_texture)
          return ep;
 +    if (EM_ASM_INT({
@@ -317,7 +340,7 @@
 +    }
      SDL_Rect src = { 0, 0, src_w, src_h };
      SDL_UpdateTexture(sdl_texture, &src, sdl_pixel_buf,
-@@ -7418,11 +7586,10 @@
+@@ -7418,11 +7584,10 @@
       * into the pad/unwritten row. Restore AA scale mode for 15-bit frames. */
      {
 -        static int s_sw_scale_nearest = -1;
@@ -332,7 +355,7 @@
 +            web_last_nearest = want_nearest;
          }
      }
-@@ -7529,5 +7696,255 @@
+@@ -7529,5 +7694,255 @@
  }
 
 +#ifdef __EMSCRIPTEN__
@@ -588,7 +611,7 @@
 +#endif
      NetplayVblankEpilogue ep = sdl_vblank_present_body();
      /* Selfcheck span-end rewind: after present-body C++ RAII, before any
-@@ -11327,4 +11744,13 @@
+@@ -11327,4 +11742,13 @@
                  extern int g_idle_skip_enabled;
                  const char *idle_env = std::getenv("PSX_IDLE_SKIP");
 +                // Local disc execution spends much of the movie waiting for IRQs.
@@ -602,19 +625,19 @@
 +                if (idle_mode >= 0) idle_env = idle_mode ? "1" : "0";
                  g_idle_skip_enabled = idle_env
                      ? (idle_env[0] == '1' ? 1 : 0)
-@@ -12182,4 +12608,5 @@
+@@ -12182,4 +12606,5 @@
      };
 
 +#ifndef __EMSCRIPTEN__
      if (deferred_overlay_cache) {
          overlay_init_thread = std::thread([&]() {
-@@ -12191,4 +12618,5 @@
+@@ -12191,4 +12616,5 @@
          });
      }
 +#endif
 
  #if defined(RECOMP_LAUNCHER)
-@@ -13256,4 +13684,10 @@
+@@ -13256,4 +13682,10 @@
       * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
       * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
 +#ifdef R4_DISC_ONLY
@@ -625,7 +648,7 @@
 +    g_video_scale = web_boot_frames ? 1 : EM_ASM_INT({ return Module['videoScale'](); });
      if (g_video_scale < 1) g_video_scale = 1;
      if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
-@@ -13283,5 +13717,9 @@
+@@ -13283,5 +13715,9 @@
      const int requested_scale = g_video_scale;
      g_video_scale = gr_scale(); /* reflect any clamp / alloc fallback */
 -    gr_set_texture_filter(g_video_texfilter);
@@ -636,7 +659,7 @@
 +    web_apply_filters(EM_ASM_INT({ return Module['videoFlags']; }));
      /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
       * with both off every setter below leaves the tracking caches disabled and
-@@ -13605,11 +14043,14 @@
+@@ -13605,11 +14041,14 @@
          want.format = AUDIO_S16SYS;
          want.channels = 2;
 -        want.samples = 1024;
@@ -654,7 +677,7 @@
 +        if (sdl_audio_device || web_worklet) {
              if (!legacy) {
                  rab_config cfg; rab_config_defaults(&cfg);
-@@ -13617,9 +14058,14 @@
+@@ -13617,9 +14056,14 @@
                  cfg.source_rate = 44100.0;            /* SPU render rate */
                  cfg.host_rate   = (double)have.freq;  /* actual device rate */
 +                // The worklet has a second, independently sized output ring.
@@ -670,7 +693,7 @@
 +            if (sdl_audio_device) (void)psx_sdl_audio_resume(sdl_audio_device);
          }
      }
-@@ -13634,5 +14080,7 @@
+@@ -13634,5 +14078,7 @@
  #endif
 
 -    Uint32 win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
@@ -679,7 +702,7 @@
 +    Uint32 win_flags = SDL_WINDOW_SHOWN;
      if (g_video_renderer == 1) {
          configure_core_gl_context_attributes();
-@@ -13650,6 +14098,9 @@
+@@ -13650,6 +14096,9 @@
       * widescreen hack); the present path letterboxes to the same aspect, so
       * the image scales to fill the larger window with no further distortion. */
 -    int game_w = g_video_win_w, game_h = 0;
@@ -691,7 +714,7 @@
 +    int game_w = g_video_win_w, game_h = 480 * g_video_scale;
      sdl_window = SDL_CreateWindow(
          window_title.c_str(),
-@@ -14077,4 +14528,11 @@
+@@ -14077,4 +14526,11 @@
                              memory_get_bios_checksum(), game_entry_pc,
                              bios_token, openbios_ws);
 +        for (int slot = 0; slot < SAVESTATE_SLOTS; ++slot) {
@@ -944,27 +967,56 @@
 +
  /* Batch depth24 (FMV) scanline → ARGB. Same semantics as calling
   * gpu_display_pixel_argb(di, x, y) for x in [0, count) (byte-identical
-@@ -3433,4 +3460,5 @@
+@@ -3159,6 +3186,6 @@
+  * per-pixel path was the dominant present-side cost of FMV frames (3x the
+  * VRAM touches of the 16-bit path, done as a function-call chain instead of
+- * a straight-line loop). Still scalar C — no host-endianness assumptions,
+- * same byte-order shifts as gpu_vram_byte. */
++ * a straight-line loop). The web build expands RGB using Wasm SIMD. */
++#include "movie-row.h"
+ void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out,
+                              uint32_t count) {
+@@ -3174,17 +3201,6 @@
+         valid = count;
+
+-    for (x = 0; x < valid; x++) {
+-        uint32_t byte_x = base_byte_x + x * 3u;
+-        uint32_t bx1 = byte_x + 1u;
+-        uint32_t bx2 = byte_x + 2u;
+-        uint32_t hw0 = row[byte_x >> 1];
+-        uint32_t hw1 = row[bx1 >> 1];
+-        uint32_t hw2 = row[bx2 >> 1];
+-        uint8_t r = (byte_x & 1u) ? (uint8_t)(hw0 >> 8) : (uint8_t)hw0;
+-        uint8_t g = (bx1 & 1u) ? (uint8_t)(hw1 >> 8) : (uint8_t)hw1;
+-        uint8_t b = (bx2 & 1u) ? (uint8_t)(hw2 >> 8) : (uint8_t)hw2;
+-        out[x] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+-    }
+-    for (; x < count; x++)
++    web_movie_row(row, base_byte_x, out, valid);
++    for (x = valid; x < count; x++)
+         out[x] = 0xFF000000u;
+ }
+@@ -3433,4 +3449,5 @@
      if (check_mask_bit && (vram[idx] & 0x8000u)) return;
      vram[idx] = color | (set_mask_bit ? 0x8000u : 0u);
 +    web_detail_write(vx, vy, 1, 1);
      gpu_vram_dirty_mark_row(vy);
  }
-@@ -4474,4 +4502,6 @@
+@@ -4474,4 +4491,6 @@
      uint32_t num_pixels = (uint32_t)vram_write_w * (uint32_t)vram_write_h;
      vram_write_remaining = (num_pixels + 1) / 2;
 +    /* Interrupted DMA can modify VRAM even without a final mirror transfer. */
 +    web_detail_write(vram_write_x, vram_write_y, vram_write_w, vram_write_h);
 
      if (vram_write_remaining > 0)
-@@ -5079,5 +5109,5 @@
+@@ -5079,5 +5098,5 @@
      uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
      gp0_opcode_count[opcode]++;
 -    gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
 +    /* Web has no GP0 debug server. Avoid the 104 MiB recorder and stack walks. */
      extern void ws_bg_phase_note(uint32_t op);
      ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
-@@ -5468,9 +5498,5 @@
+@@ -5468,9 +5487,5 @@
          gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
          gp0_draw_count++;
 -        /* Record polyline header (variable-length body not captured;
@@ -974,7 +1026,7 @@
 -        gp0_ring_record(hdr_only, 1);
          return;
      }
-@@ -5508,5 +5534,9 @@
+@@ -5508,5 +5523,9 @@
       * VRAM contents survive a GPU reset on real hardware; only power-on init
       * clears our backing store. */
 +    /* GP1 resets the software renderer, including its host-side filter.

@@ -37,10 +37,27 @@ int main() {
     assert(movie());
     ++screen[0]; // change outside the probes
     assert(!movie());
-    assert(!cache.reusable(screen, 640, 480, 1));
+    assert(!cache.reusable(screen, 640, 480, 2));
     assert(!movie()); // samples changed with dimensions, recapture now
     assert(!movie());
     assert(movie());
     assert(!cache.reusable(screen, 2560, 1920, 0));
+    for (unsigned duration : {1u, 2u, 3u, 4u}) {
+        cache.reset();
+        // Enter movie mode during the cooldown of a moving 4x frame.
+        assert(!cache.reusable(screen, 1280, 960, 32));
+        ++screen[0];
+        assert(!cache.reusable(screen, 1280, 960, 32));
+        unsigned hits = 0;
+        for (unsigned tick = 0; tick < 120; ++tick) {
+            const bool repeat = tick % duration != 0;
+            if (!repeat) ++screen[(tick * 991u) % (320 * 240)];
+            const bool reused = cache.reusable(screen, 320, 240, 9);
+            assert(reused == repeat);
+            hits += reused;
+        }
+        printf("%u ticks per movie image, %u of 120 uploads avoided.\n", duration, hits);
+        assert(!cache.reusable(screen, 320, 240, 8));
+    }
     puts("Scanout equality, changes, invalidation, size cap and repaint passed.");
 }

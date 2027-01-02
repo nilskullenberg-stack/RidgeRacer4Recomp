@@ -291,6 +291,7 @@ python3 web/test-disc-only.py build/hosted --benchmark busy
 python3 web/test-disc-only.py build/hosted --benchmark busy --assist
 python3 web/test-disc-only.py build/hosted --benchmark busy --assist --cpu-throttle 3
 python3 web/test-disc-only.py build/hosted --benchmark memory
+python3 web/test-disc-only.py build/hosted --benchmark cadence --worker --windows 8
 python3 web/test-disc-only.py build/hosted --benchmark scratch --worker --windows 75
 python3 web/test-disc-only.py build/hosted --benchmark store --worker
 python3 web/test-disc-only.py build/hosted --benchmark load --worker
@@ -317,6 +318,12 @@ appears. Both tests check the active scale and report upload counters.
 The load test holds a single image on screen while the CPU runs, so it
 can measure the cost of detecting duplicate frames. Use
 `--benchmark bands` for filtered geometry. Recordings use native output.
+
+The cadence test changes a 24-bit picture approximately once per two
+vertical blanks while running a RAM loop. The `reused` field counts exact
+repeats per reporting interval. A higher count means fewer redundant
+SDL uploads. Always check speed, CPU instructions and the audio counters
+alongside it. The stream test exercises the video decoder separately.
 
 The scratch test runs the memory loop against the PSX scratchpad. The store
 test writes a result in a conditional branch delay slot each iteration.
@@ -432,6 +439,17 @@ The default configuration uses the software renderer. Requesting a WebGL2
 context does not convert desktop GLSL shaders to GLSL ES.
 
 ### Measuring screen updates
+
+For movie output, check the original scalar conversion against the SIMD
+helper and test repeat detection separately. The row benchmark uses Node
+user CPU time. It excludes video decoding and texture uploads.
+
+```sh
+emcc -O3 -msimd128 web/test-movie-row.c -o /tmp/r4-row.js
+node /tmp/r4-row.js
+em++ -O3 -msimd128 web/test-present-cache.cpp -o /tmp/r4-cache.js
+node /tmp/r4-cache.js
+```
 
 Retina and other GPU output modes compare packed frames in WebAssembly
 before uploading the smallest rectangle that contains every changed

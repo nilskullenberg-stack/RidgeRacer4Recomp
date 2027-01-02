@@ -77,7 +77,7 @@ def write_test_disc(folder, workload=None):
 
     # In 24-bit movie mode the 320-pixel scanout occupies 480 VRAM words.
     # Fill with 0x7fff words. Each RGB channel then reads either 127 or 255.
-    movie = workload in ('movie', 'busy', 'stream')
+    movie = workload in ('movie', 'busy', 'stream', 'cadence')
     for value in (0, 0x08000011 if movie else 0x08000001, 0x05000000, 0x06c60260, 0x07042018, 0x03000000):
         gpu(value)
     fill = (0x02ffffff, 0, 0x00f001e0) if movie else (0x0200ff00, 0, 0x00f00140)
@@ -96,6 +96,18 @@ def write_test_disc(folder, workload=None):
         for value in (0x30000006, *([0xfe000000] * 6)):
             gpu(value, 0x1820)
         code.extend([0x240c2000, 0xad4b0000, 0x8d4d0000, 0x258cffff,
+                     0x01ac5826, 0x1580fffb, 0x000b5842])
+        code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0])
+    elif workload == 'cadence':
+        # Flip one color bit in the RGB24 source about once every two
+        # vertical blanks. Both images satisfy the movie pixel check.
+        code.extend([0x3c0a8010, 0x240b0055, 0x3c0e02ff, 0x35ceffff])
+        start = len(code)
+        code.extend([0x39ce0040, 0xad0e1810])
+        for value in fill[1:]:
+            gpu(value, 0x1810)
+        # 94,080 iterations of the six-instruction stream loop.
+        code.extend([0x3c0c0001, 0x358c6f80, 0xad4b0000, 0x8d4d0000, 0x258cffff,
                      0x01ac5826, 0x1580fffb, 0x000b5842])
         code.extend([0x10000000 | ((start - len(code) - 1) & 65535), 0])
     elif workload == 'busy':
@@ -266,11 +278,13 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                     }
                     const profile = Module.runtimeProfile;
                     if (profile?.rendererScale && bilinear && !profile.bilinear) window.filterLost = true;
-                    samples.push([...args, Module.movieStall || 0]);
+                    const row = [...args, Module.movieStall || 0];
+                    row.push(Module.reusedFrames || 0);
+                    samples.push(row);
                     return report(...args);
                 };
             }''', [scale, bilinear, webgl])
-        if workload in ('busy', 'stream') and not assist:
+        if workload in ('busy', 'stream', 'cadence') and not assist:
             page.evaluate("""() => {
                 const el = document.getElementById('movieAssist');
                 if (!el) return;  // Compare earlier builds without assist.
@@ -280,7 +294,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
         started = monotonic()
         picker.set_input_files([folder / 'demo.cue', folder / 'demo.bin'])
         page.wait_for_selector('#launch', state='hidden')
-        if workload in ('movie', 'busy', 'stream'):
+        if workload in ('movie', 'busy', 'stream', 'cadence'):
             # The BIOS also flashes white on boot. Wait for the requested
             # 24-bit mode before checking pixels or starting the clock.
             page.wait_for_function('Module.sourceSize?.[3] && Module.sourceSize[0] === 320', polling=250)
@@ -288,7 +302,7 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
             page.wait_for_timeout(1000)
             png = page.screenshot(timeout=15000)
             r, g, b = Image.open(io.BytesIO(png)).convert('RGB').getpixel((600, 425))
-            if workload in ('movie', 'busy', 'stream'):
+            if workload in ('movie', 'busy', 'stream', 'cadence'):
                 if min(r, g, b) >= 120 and max(r, g, b) > 180:
                     break
             elif g > 220 and r < 25 and b < 25:
@@ -443,14 +457,14 @@ def check(root, folder, workload=None, scale=1, assist=False, throttle=1, biline
                     'memory': 326804, 'scratch': 564480, 'store': 256664, 'load': 282240,
                     'calls': 564480, 'compare': 564480, 'branches': 564480,
                     'triangles': 284970, 'bands': 284970, 'quads': 284970,
-                    'sprites': 282700, 'busy': 282500, 'stream': 282500
+                    'sprites': 282700, 'busy': 282500, 'stream': 282500, 'cadence': 282500
                 }[workload]
                 assert all(abs(row[10] - expected) < expected * 0.01 and row[12] == scale
                            for row in samples), samples
                 # Changing registers or writes must prevent skipping work.
                 assert all(row[13] <= 0 for row in samples), samples
-            names.extend(['decode_ms', 'scale', 'idle_cycles', 'movie_stall'])
-            if workload in ('movie', 'busy', 'stream'):
+            names.extend(['decode_ms', 'scale', 'idle_cycles', 'movie_stall', 'reused'])
+            if workload in ('movie', 'busy', 'stream', 'cadence'):
                 width, height, factor, movie = page.evaluate('Module.sourceSize')
                 assert movie and width == 320 and height > 0 and factor == 1, (width, height, factor, movie)
             if webgl:
@@ -516,7 +530,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--scale', type=int, choices=range(1, 5), default=1)
-    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'scratch', 'store', 'load', 'quads', 'bands', 'triangles', 'sprites', 'poll', 'movie', 'busy', 'stream'],
+    parser.add_argument('--benchmark', choices=['branches', 'calls', 'compare', 'memory', 'scratch', 'store', 'load', 'quads', 'bands', 'triangles', 'sprites', 'poll', 'movie', 'busy', 'stream', 'cadence'],
                         help='Report steady-state samples after boot, using the configured entry PC')
     parser.add_argument('--windows', type=int, default=6,
                         help='Number of one-second benchmark reports to collect (6 to 600)')
@@ -528,7 +542,7 @@ if __name__ == '__main__':
     parser.add_argument('--webgl', choices=('switch', 'startup'), nargs='?', const='switch',
                         help='Switch to WebGL 2 after boot or test a preset selected at startup')
     args = parser.parse_args()
-    if args.webgl and (not args.benchmark or args.benchmark in ('movie', 'stream', 'busy')):
+    if args.webgl and (not args.benchmark or args.benchmark in ('movie', 'stream', 'busy', 'cadence')):
         parser.error('--webgl needs a non-movie benchmark')
     if not 6 <= args.windows <= 600 or (args.windows != 6 and not args.benchmark):
         parser.error('--windows requires a benchmark and a value from 6 to 600')
