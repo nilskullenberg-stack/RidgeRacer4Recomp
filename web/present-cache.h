@@ -45,16 +45,26 @@ public:
     bool reusable(const uint32_t *pixels, unsigned w, unsigned h, unsigned mode) {
         // Cap retained memory at 5 MiB, enough for 1280x960.
         if (!w || !h || w > 1310720 / h) { reset(); return false; }
-        if (cooldown) { --cooldown; return false; }
         const size_t count = w * h;
+        // Bit zero is the 24-bit display flag. A movie image may last only
+        // two ticks. Capture the changed tick so its very next repeat can
+        // be reused. Drop any cooldown inherited from a large 3D frame.
+        const bool movie = (mode & 1u) && count <= 307200;
+        if (movie && moving) reset();
+        if (cooldown) { --cooldown; return false; }
         if (moving) {
             if (changed(pixels, w, h)) return false;
             moving = false;
         }
         if (width == w && height == h && flags == mode) {
             if (!equal(last, pixels, count)) {
+                if (movie) {
+                    std::memcpy(last, pixels, count * sizeof(*last));
+                    repeats = 0;
+                    return false;
+                }
                 // Moving scene. Avoid a full copy every frame. Try again
-                // after four frames, sooner for smaller movie buffers.
+                // after four frames on large surfaces.
                 reset();
                 changed(pixels, w, h);
                 moving = true;

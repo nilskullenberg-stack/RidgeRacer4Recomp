@@ -41,9 +41,10 @@ Module['webAudio'] = (() => {
         // no fade. Standard 128-frame callbacks rarely straddle the ring.
         const ring = this.ring, start = this.read;
         if (this.gain === 128 && this.fill - n >= 128 && start + n <= 32768) {
+          const scale = 1 / 32768;
           for (let i = 0, j = start * 2; i < n; ++i, j += 2) {
-            left[i] = ring[j] / 32768;
-            right[i] = ring[j + 1] / 32768;
+            left[i] = ring[j] * scale;
+            right[i] = ring[j + 1] * scale;
           }
         } else {
           // Fade the last 128 frames before starvation and ramp back on
